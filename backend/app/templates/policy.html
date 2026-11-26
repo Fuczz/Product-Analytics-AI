@@ -1,0 +1,4 @@
+{% extends "base.html" %}{% from "components/ui.html" import breadcrumb %}{% block title %}{{ page.title }} · Mộc Market{% endblock %}{% block content %}
+{{ breadcrumb([{'label':'Cửa hàng','url':'/shop'},{'label':page.title}]) }}
+<article class="panel policy-page"><span class="eyebrow">Thông tin khách hàng</span><h1>{{ page.title }}</h1><p class="policy-intro">{{ page.intro }}</p>{% for heading, body in page.sections %}<section><h2>{{ heading }}</h2><p>{{ body }}</p></section>{% endfor %}<a class="button light" href="/shop">Quay lại cửa hàng</a></article>
+{% endblock %}

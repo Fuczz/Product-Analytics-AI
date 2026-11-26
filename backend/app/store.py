@@ -95,11 +95,24 @@ def _page(request: Request, template: str, context: dict | None = None, status_c
     customer_id = _buyer_id(request)
     if template == "home.html":
         _track(anonymous_id, session_id, "page_view", customer_id, {"page":"storefront"})
+    page_context = context or {}
+    layout_categories = page_context.get("categories")
+    if layout_categories is None:
+        with engine.connect() as conn:
+            layout_categories = conn.execute(text("SELECT name,slug,description FROM commerce.categories WHERE active ORDER BY name LIMIT 12")).mappings().all()
     response = templates.TemplateResponse(request, template, {"request":request,"customer_id":customer_id,
-      "cart_count":_cart_count(request), **(context or {})}, status_code=status_code)
+      "cart_count":_cart_count(request), "layout_categories":layout_categories, **page_context}, status_code=status_code)
     response.set_cookie("shop_visitor",anonymous_id,max_age=COOKIE_AGE,samesite="lax",httponly=False)
     response.set_cookie("shop_session",session_id,max_age=1800,samesite="lax",httponly=True)
     return response
+
+
+POLICY_PAGES = {
+    "shipping": {"title":"Chính sách vận chuyển", "intro":"Mộc Market giao hàng trên toàn quốc và cập nhật tình trạng đơn qua trang đơn hàng.", "sections":[("Phạm vi giao hàng", "Chúng tôi tiếp nhận đơn tại các tỉnh, thành trên toàn quốc. Địa chỉ giao hàng được xác nhận khi đặt đơn."), ("Phí và thời gian", "Đơn từ 500.000 ₫ được miễn phí vận chuyển theo thông tin tại cửa hàng. Thời gian thực tế phụ thuộc địa chỉ và đơn vị giao nhận."), ("Nhận hàng", "Vui lòng kiểm tra tình trạng kiện hàng khi nhận và liên hệ Mộc nếu có vấn đề.")]},
+    "returns": {"title":"Đổi trả & hoàn tiền", "intro":"Bạn có thể yêu cầu hỗ trợ đổi trả trong vòng 7 ngày kể từ khi nhận sản phẩm.", "sections":[("Điều kiện", "Sản phẩm cần còn nguyên trạng, phụ kiện và bao bì đi kèm. Một số sản phẩm đã qua sử dụng hoặc hư hỏng do bảo quản không đúng cách có thể không đủ điều kiện."), ("Cách gửi yêu cầu", "Liên hệ hello@mocmarket.example, cung cấp mã đơn hàng, sản phẩm cần hỗ trợ và mô tả tình trạng."), ("Hoàn tiền", "Sau khi xác nhận tình trạng hàng trả, Mộc sẽ thông báo phương thức và thời gian xử lý phù hợp.")]},
+    "warranty": {"title":"Bảo hành sản phẩm", "intro":"Mộc hỗ trợ tiếp nhận các vấn đề về chất lượng sản phẩm trong thời hạn bảo hành áp dụng.", "sections":[("Phạm vi", "Điều kiện bảo hành tùy theo từng sản phẩm và thông tin từ nhà sản xuất. Hư hỏng do sử dụng sai hướng dẫn có thể không thuộc phạm vi."), ("Yêu cầu hỗ trợ", "Gửi mã đơn hàng, tên sản phẩm và hình ảnh tình trạng tới hello@mocmarket.example để được hướng dẫn."), ("Xử lý", "Đội ngũ hỗ trợ sẽ xác minh và thông báo phương án sửa chữa, đổi sản phẩm hoặc giải pháp phù hợp.")]},
+    "privacy": {"title":"Chính sách bảo mật", "intro":"Mộc Market sử dụng thông tin cần thiết để xử lý đơn hàng, chăm sóc khách hàng và cải thiện trải nghiệm mua sắm.", "sections":[("Thông tin thu thập", "Thông tin tài khoản, liên hệ, giao nhận và sự kiện tương tác trên cửa hàng có thể được lưu để cung cấp dịch vụ."), ("Sử dụng và bảo vệ", "Thông tin được dùng cho hoạt động bán hàng, hỗ trợ và phân tích tổng hợp. Chúng tôi áp dụng biện pháp phù hợp để hạn chế truy cập trái phép."), ("Liên hệ", "Để yêu cầu hỗ trợ về dữ liệu cá nhân, vui lòng liên hệ hello@mocmarket.example.")]},
+}
 
 
 def _cart_count(request: Request) -> int:
@@ -164,11 +177,21 @@ def shop_home(request: Request, category: str | None = None, q: str | None = Non
     return _page(request,"home.html",{"products":products,"categories":categories,"selected_category":category,"search":q or ""})
 
 
+@router.get("/shop/pages/{slug}", response_class=HTMLResponse, include_in_schema=False)
+def shop_policy_page(request: Request, slug: str):
+    page = POLICY_PAGES.get(slug)
+    if page is None:
+        raise HTTPException(404, "Không tìm thấy trang")
+    anonymous_id, session_id = _visitor(request)
+    _track(anonymous_id, session_id, "page_view", _buyer_id(request), {"page":f"policy:{slug}"})
+    return _page(request, "policy.html", {"page":page, "policy_slug":slug})
+
+
 @router.get("/shop/products/{slug}",response_class=HTMLResponse,include_in_schema=False)
 def product_page(request:Request,slug:str):
     with engine.connect() as conn:
         product=conn.execute(text("""SELECT p.product_id::text,p.name,p.slug,p.description,p.price::float AS price,p.stock,p.image_url,
-          c.name AS category FROM commerce.products p LEFT JOIN commerce.categories c USING(category_id)
+          c.name AS category,c.slug AS category_slug FROM commerce.products p LEFT JOIN commerce.categories c USING(category_id)
           WHERE p.slug=:slug AND p.active"""),{"slug":slug}).mappings().first()
     if not product: raise HTTPException(404,"Không tìm thấy sản phẩm")
     aid,sid=_visitor(request);_track(aid,sid,"view_product",_buyer_id(request),{"product_id":product["product_id"],"slug":slug})

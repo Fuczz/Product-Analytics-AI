@@ -9,6 +9,7 @@ from pathlib import Path
 
 import jwt
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -37,6 +38,33 @@ app = FastAPI(title="Commerce Product Analytics")
 app.mount("/static", StaticFiles(directory=str(Path(__file__).parent / "static")), name="static")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 bearer = HTTPBearer()
+
+
+@app.exception_handler(HTTPException)
+async def http_error_page(request: Request, exc: HTTPException):
+    if request.url.path.startswith("/shop") and "text/html" in request.headers.get("accept", ""):
+        from fastapi.templating import Jinja2Templates
+        templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
+        if exc.status_code == 404:
+            return templates.TemplateResponse(request, "errors/404.html", {
+                "request":request, "customer_id":None, "cart_count":0, "layout_categories":[]
+            }, status_code=404)
+        if exc.status_code >= 500:
+            return templates.TemplateResponse(request, "errors/500.html", {
+                "request":request, "customer_id":None, "cart_count":0, "layout_categories":[]
+            }, status_code=exc.status_code)
+    return JSONResponse({"detail":exc.detail}, status_code=exc.status_code, headers=exc.headers)
+
+
+@app.exception_handler(Exception)
+async def unexpected_error_page(request: Request, exc: Exception):
+    if request.url.path.startswith("/shop") and "text/html" in request.headers.get("accept", ""):
+        from fastapi.templating import Jinja2Templates
+        templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
+        return templates.TemplateResponse(request, "errors/500.html", {
+            "request":request, "customer_id":None, "cart_count":0, "layout_categories":[]
+        }, status_code=500)
+    return JSONResponse({"detail":"Internal Server Error"}, status_code=500)
 
 
 def hash_pw(p: str) -> str:
