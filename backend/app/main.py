@@ -88,11 +88,13 @@ def verify_pw(password:str,stored:str)->bool:
 
 @app.on_event("startup")
 def seed_users():
-    migration = (Path(__file__).parent / "migrations" / "001_commerce.sql").read_text(encoding="utf-8")
     with engine.begin() as c:
-        for statement in migration.split(";"):
-            if statement.strip():
-                c.exec_driver_sql(statement)
+        migration_dir = Path(__file__).parent / "migrations"
+        for migration_file in sorted(migration_dir.glob("[0-9]*.sql")):
+            migration = migration_file.read_text(encoding="utf-8")
+            for statement in migration.split(";"):
+                if statement.strip():
+                    c.exec_driver_sql(statement)
         c.execute(text("ALTER TABLE app_users DROP CONSTRAINT IF EXISTS app_users_role_check"))
         c.execute(text("""CREATE TABLE IF NOT EXISTS app_roles (
             name TEXT PRIMARY KEY, permissions JSONB NOT NULL DEFAULT '[]', system BOOLEAN NOT NULL DEFAULT FALSE,

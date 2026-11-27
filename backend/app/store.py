@@ -165,10 +165,16 @@ def root():
 @router.get("/shop", response_class=HTMLResponse, include_in_schema=False)
 def shop_home(request: Request, category: str | None = None, q: str | None = None):
     with engine.connect() as conn:
-        categories = conn.execute(text("SELECT category_id,name,slug FROM commerce.categories WHERE active ORDER BY name")).mappings().all()
+        categories = conn.execute(text("SELECT category_id,name,slug,parent_id,icon,sort_order FROM commerce.categories WHERE active ORDER BY sort_order,name")).mappings().all()
         products = conn.execute(text("""SELECT p.product_id::text,p.name,p.slug,p.description,p.price::float AS price,
-          p.stock,p.image_url,c.name AS category FROM commerce.products p LEFT JOIN commerce.categories c USING(category_id)
-          WHERE p.active AND (:category IS NULL OR c.slug=:category) AND (:q IS NULL OR p.name ILIKE '%'||:q||'%')
+          p.original_price::float AS original_price,p.short_description,p.stock,p.image_url,p.rating_avg::float AS rating_avg,
+          p.rating_count,p.sold_count,p.is_featured,p.tags,p.specs,b.name AS brand,c.name AS category
+          FROM commerce.products p LEFT JOIN commerce.categories c USING(category_id)
+          LEFT JOIN commerce.brands b USING(brand_id)
+          WHERE p.active AND (:category IS NULL OR EXISTS (
+            SELECT 1 FROM commerce.categories selected WHERE selected.slug=:category
+              AND (selected.category_id=c.category_id OR selected.category_id=c.parent_id)))
+            AND (:q IS NULL OR p.name ILIKE '%'||:q||'%')
           ORDER BY p.created_at DESC LIMIT 100"""),{"category":category,"q":q}).mappings().all()
     if category:
         aid,sid=_visitor(request);_track(aid,sid,"view_category",_buyer_id(request),{"category":category})
@@ -190,8 +196,11 @@ def shop_policy_page(request: Request, slug: str):
 @router.get("/shop/products/{slug}",response_class=HTMLResponse,include_in_schema=False)
 def product_page(request:Request,slug:str):
     with engine.connect() as conn:
-        product=conn.execute(text("""SELECT p.product_id::text,p.name,p.slug,p.description,p.price::float AS price,p.stock,p.image_url,
-          c.name AS category,c.slug AS category_slug FROM commerce.products p LEFT JOIN commerce.categories c USING(category_id)
+        product=conn.execute(text("""SELECT p.product_id::text,p.name,p.slug,p.description,p.price::float AS price,
+          p.original_price::float AS original_price,p.short_description,p.stock,p.image_url,p.rating_avg::float AS rating_avg,
+          p.rating_count,p.sold_count,p.is_featured,p.tags,p.specs,p.sale_ends_at,b.name AS brand,
+          c.name AS category,c.slug AS category_slug FROM commerce.products p
+          LEFT JOIN commerce.categories c USING(category_id) LEFT JOIN commerce.brands b USING(brand_id)
           WHERE p.slug=:slug AND p.active"""),{"slug":slug}).mappings().first()
     if not product: raise HTTPException(404,"Không tìm thấy sản phẩm")
     aid,sid=_visitor(request);_track(aid,sid,"view_product",_buyer_id(request),{"product_id":product["product_id"],"slug":slug})
@@ -389,14 +398,27 @@ def _slug(name:str)->str:
 def admin_products(request:Request):
     _staff(request,"catalog:view")
     with engine.connect() as conn:
-        rows=conn.execute(text("SELECT product_id::text,name,slug,category_id,description,price::float AS price,stock,image_url,active FROM commerce.products ORDER BY created_at DESC")).mappings().all()
+        rows=conn.execute(text("""SELECT p.product_id::text,p.name,p.slug,p.category_id,p.description,p.price::float AS price,
+          p.brand_id,p.original_price::float AS original_price,p.short_description,p.specs,p.tags,p.sold_count,
+          p.rating_avg::float AS rating_avg,p.rating_count,p.is_featured,p.sale_ends_at,p.stock,p.image_url,p.active,
+          b.name AS brand FROM commerce.products p LEFT JOIN commerce.brands b USING(brand_id) ORDER BY p.created_at DESC""")).mappings().all()
     return [dict(row) for row in rows]
 
 
 @router.get("/commerce/categories")
 def commerce_categories():
     with engine.connect() as conn:
-        rows=conn.execute(text("SELECT category_id,name,slug FROM commerce.categories WHERE active ORDER BY name")).mappings().all()
+        rows=conn.execute(text("""SELECT child.category_id,child.name,child.slug,child.parent_id,child.icon,child.sort_order,
+          parent.name AS parent_name,parent.slug AS parent_slug FROM commerce.categories child
+          LEFT JOIN commerce.categories parent ON parent.category_id=child.parent_id
+          WHERE child.active ORDER BY coalesce(parent.sort_order,child.sort_order),parent.name,child.sort_order,child.name""")).mappings().all()
+    return [dict(row) for row in rows]
+
+
+@router.get("/commerce/brands")
+def commerce_brands():
+    with engine.connect() as conn:
+        rows=conn.execute(text("SELECT brand_id,name,slug,logo_url FROM commerce.brands ORDER BY name")).mappings().all()
     return [dict(row) for row in rows]
 
 
@@ -406,13 +428,25 @@ def admin_create_product(body:ProductWrite,request:Request):
     with engine.begin() as conn:
         if body.category_id is not None and not conn.execute(text("SELECT 1 FROM commerce.categories WHERE category_id=:id AND active"),{"id":body.category_id}).first():
             raise HTTPException(422,"Danh mục sản phẩm không tồn tại")
+        if body.brand_id is not None and not conn.execute(text("SELECT 1 FROM commerce.brands WHERE brand_id=:id"),{"id":body.brand_id}).first():
+            raise HTTPException(422,"Thương hiệu sản phẩm không tồn tại")
         base=slug;number=2
         while conn.execute(text("SELECT 1 FROM commerce.products WHERE slug=:s"),{"s":slug}).first():
             slug=f"{base}-{number}";number+=1
-        conn.execute(text("""INSERT INTO commerce.products(product_id,category_id,name,slug,description,price,stock,image_url,active)
-          VALUES (:id,:cat,:name,:slug,:desc,:price,:stock,:image,:active)"""),
+        conn.execute(text("""INSERT INTO commerce.products(product_id,category_id,name,slug,description,price,stock,image_url,active,
+          brand_id,original_price,short_description,specs,tags,sold_count,rating_avg,rating_count,is_featured,sale_ends_at)
+          VALUES (:id,:cat,:name,:slug,:desc,:price,:stock,:image,:active,:brand,:original,:short,:specs,:tags,
+          :sold,:rating,:rating_count,:featured,:sale_ends)"""),
           {"id":product_id,"cat":body.category_id,"name":body.name.strip(),"slug":slug,"desc":body.description,
-           "price":body.price,"stock":body.stock,"image":body.image_url,"active":body.active})
+           "price":body.price,"stock":body.stock,"image":body.image_url,"active":body.active,
+           "brand":body.brand_id,"original":body.original_price,"short":body.short_description,
+           "specs":json.dumps(body.specs,ensure_ascii=False),"tags":body.tags,"sold":body.sold_count or 0,
+           "rating":body.rating_avg if body.rating_avg is not None else 0,"rating_count":body.rating_count or 0,
+           "featured":body.is_featured,"sale_ends":body.sale_ends_at})
+        for image_order, image_url in enumerate(body.images or [], start=1):
+            conn.execute(text("""INSERT INTO commerce.product_images(product_id,url,alt,sort_order)
+              VALUES (:product,:url,:alt,:sort) ON CONFLICT(product_id,url) DO UPDATE SET alt=EXCLUDED.alt,sort_order=EXCLUDED.sort_order"""),
+              {"product":product_id,"url":image_url,"alt":body.name.strip(),"sort":image_order})
     _audit(actor,"product_create",product_id)
     return {"product_id":product_id,"slug":slug}
 
@@ -425,10 +459,38 @@ def admin_update_product(product_id:str,body:ProductWrite,request:Request):
         if not row: raise HTTPException(404,"Không tìm thấy sản phẩm")
         if body.category_id is not None and not conn.execute(text("SELECT 1 FROM commerce.categories WHERE category_id=:id AND active"),{"id":body.category_id}).first():
             raise HTTPException(422,"Danh mục sản phẩm không tồn tại")
+        supplied=body.model_fields_set
+        if body.brand_id is not None and not conn.execute(text("SELECT 1 FROM commerce.brands WHERE brand_id=:id"),{"id":body.brand_id}).first():
+            raise HTTPException(422,"Thương hiệu sản phẩm không tồn tại")
         conn.execute(text("""UPDATE commerce.products SET category_id=:cat,name=:name,description=:desc,price=:price,
-          stock=:stock,image_url=:image,active=:active,updated_at=now() WHERE product_id=:id"""),
+          stock=:stock,image_url=:image,active=:active,
+          brand_id=CASE WHEN :has_brand THEN :brand ELSE brand_id END,
+          original_price=CASE WHEN :has_original THEN :original ELSE original_price END,
+          short_description=CASE WHEN :has_short THEN :short ELSE short_description END,
+          specs=CASE WHEN :has_specs THEN CAST(:specs AS jsonb) ELSE specs END,
+          tags=CASE WHEN :has_tags THEN :tags ELSE tags END,
+          sold_count=CASE WHEN :has_sold THEN :sold ELSE sold_count END,
+          rating_avg=CASE WHEN :has_rating THEN :rating ELSE rating_avg END,
+          rating_count=CASE WHEN :has_rating_count THEN :rating_count ELSE rating_count END,
+          is_featured=CASE WHEN :has_featured THEN :featured ELSE is_featured END,
+          sale_ends_at=CASE WHEN :has_sale_ends THEN :sale_ends ELSE sale_ends_at END,
+          updated_at=now() WHERE product_id=:id"""),
           {"id":product_id,"cat":body.category_id,"name":body.name.strip(),"desc":body.description,"price":body.price,
-           "stock":body.stock,"image":body.image_url,"active":body.active})
+           "stock":body.stock,"image":body.image_url,"active":body.active,"brand":body.brand_id,
+           "has_brand":"brand_id" in supplied,"original":body.original_price,"has_original":"original_price" in supplied,
+           "short":body.short_description,"has_short":"short_description" in supplied,
+           "specs":json.dumps(body.specs,ensure_ascii=False),"has_specs":"specs" in supplied,
+           "tags":body.tags,"has_tags":"tags" in supplied,
+           "sold":body.sold_count,"has_sold":"sold_count" in supplied,
+           "rating":body.rating_avg,"has_rating":"rating_avg" in supplied,
+           "rating_count":body.rating_count,"has_rating_count":"rating_count" in supplied,
+           "featured":body.is_featured,"has_featured":"is_featured" in supplied,
+           "sale_ends":body.sale_ends_at,"has_sale_ends":"sale_ends_at" in supplied})
+        if "images" in supplied:
+            for image_order, image_url in enumerate(body.images or [], start=1):
+                conn.execute(text("""INSERT INTO commerce.product_images(product_id,url,alt,sort_order)
+                  VALUES (:product,:url,:alt,:sort) ON CONFLICT(product_id,url) DO UPDATE SET alt=EXCLUDED.alt,sort_order=EXCLUDED.sort_order"""),
+                  {"product":product_id,"url":image_url,"alt":body.name.strip(),"sort":image_order})
     _audit(actor,"product_update",product_id);return {"ok":True}
 
 

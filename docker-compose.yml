@@ -23,6 +23,7 @@ services:
       WRITE_KEY: ${WRITE_KEY:-demo-write-key}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       LLM_MODEL: ${LLM_MODEL:-claude-sonnet-5-5}
+      CATALOG_USD_TO_VND: ${CATALOG_USD_TO_VND:-25000}
     depends_on:
       db: { condition: service_healthy }
     ports: ["8000:8000"]

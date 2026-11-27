@@ -11,6 +11,20 @@ docker compose ps
 
 API khi khởi động áp dụng migration có tính lặp an toàn và tạo một số sản phẩm mẫu. Dữ liệu học tập cũ ở schema `public` không bị xóa; ứng dụng mới dùng schema `commerce` và `analytics`.
 
+Nạp catalog sản phẩm demo đa danh mục (194 sản phẩm mẫu, dữ liệu offline trong repo):
+
+```powershell
+docker compose exec api python -m scripts.seed_catalog --offline
+```
+
+Làm mới snapshot từ DummyJSON rồi seed vào PostgreSQL (chỉ cần mạng khi chạy lệnh này):
+
+```powershell
+docker compose exec api python -m scripts.seed_catalog --refresh
+```
+
+Lệnh seed có thể chạy lặp; sản phẩm cũ giữ nguyên và sản phẩm demo được cập nhật theo slug ổn định. Tỷ giá giả lập mặc định là 1 USD = 25.000 VND, có thể đặt `CATALOG_USD_TO_VND`. Catalog, thương hiệu, giá, rating, tồn kho và review đều là dữ liệu hư cấu để trình diễn, không dùng làm thông tin bán hàng thật; xem [nguồn và giới hạn dữ liệu](docs/DATA_SOURCES.md).
+
 Tạo bộ dữ liệu demo để xem funnel, cohort, RFM/KMeans và doanh thu:
 
 ```powershell

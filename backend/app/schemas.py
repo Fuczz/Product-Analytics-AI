@@ -60,6 +60,17 @@ class ProductWrite(BaseModel):
     stock: int = Field(ge=0)
     image_url: str | None = Field(None, max_length=1000)
     active: bool = True
+    brand_id: int | None = Field(None, ge=1)
+    original_price: float | None = Field(None, ge=0)
+    short_description: str = Field(default="", max_length=500)
+    specs: dict[str, Any] = Field(default_factory=dict)
+    tags: list[str] = Field(default_factory=list, max_length=30)
+    sold_count: int | None = Field(None, ge=0)
+    rating_avg: float | None = Field(None, ge=0, le=5)
+    rating_count: int | None = Field(None, ge=0)
+    images: list[str] | None = Field(None, max_length=12)
+    is_featured: bool = False
+    sale_ends_at: datetime | None = None
 
 
 class OrderStatusUpdate(BaseModel):
