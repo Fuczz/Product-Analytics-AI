@@ -1,7 +1,38 @@
-{% extends "base.html" %}{% from "components/ui.html" import product_card, empty_state %}{% block title %}Mộc Market · Mua sắm có chọn lọc{% endblock %}{% block content %}
-<section class="hero"><div class="hero-copy"><span class="eyebrow">Đồ dùng mỗi ngày, chọn lọc kỹ</span><h1>Thêm chút xanh cho nhịp sống.</h1><p>Những món đồ thiết thực, thiết kế tinh giản và đồng hành cùng bạn trong công việc lẫn những khoảng nghỉ.</p><a class="button" href="#products">Khám phá bộ sưu tập <span aria-hidden="true">→</span></a></div></section>
+{% extends "base.html" %}{% from "components/ui.html" import product_card, empty_state, pagination %}{% block title %}{% if selected_category_name %}{{ selected_category_name }} · {% elif search %}Kết quả tìm kiếm · {% endif %}Mộc Market{% endblock %}{% block content %}
+{% if not selected_category and not search %}
+<section class="hero{% if hero_banners|length > 1 %} hero-carousel{% endif %}"{% if hero_banners|length > 1 %} data-hero-carousel aria-label="Sản phẩm nổi bật" aria-roledescription="carousel"{% endif %}>
+  {% if hero_banners %}
+    {% for banner in hero_banners %}
+    <article class="hero-slide{% if loop.first %} is-active{% endif %}"{% if hero_banners|length > 1 %} data-hero-slide aria-roledescription="slide" aria-label="{{ loop.index }} trên {{ hero_banners|length }}" aria-hidden="{{ 'false' if loop.first else 'true' }}"{% endif %}>
+      {% if banner.image_url %}<img class="hero-image" src="{{ banner.image_url }}" alt="" width="1600" height="700" {% if loop.first %}fetchpriority="high"{% else %}loading="lazy"{% endif %}>{% endif %}
+      <div class="hero-copy"><span class="eyebrow">Mộc Market · Gợi ý hôm nay</span><h1>{{ banner.title }}</h1><p>{{ banner.subtitle }}</p><a class="button" href="{{ banner.link_url }}">Khám phá sản phẩm <span aria-hidden="true">→</span></a></div>
+    </article>
+    {% endfor %}
+    {% if hero_banners|length > 1 %}
+    <div class="hero-controls" aria-label="Điều khiển banner">
+      <button class="hero-arrow" type="button" data-hero-prev aria-label="Banner trước">‹</button>
+      <div class="hero-dots" role="group" aria-label="Chọn banner">
+        {% for banner in hero_banners %}<button class="hero-dot{% if loop.first %} is-active{% endif %}" type="button" data-hero-dot="{{ loop.index0 }}" aria-label="Đến banner {{ loop.index }}" aria-current="{{ 'true' if loop.first else 'false' }}"></button>{% endfor %}
+      </div>
+      <button class="hero-arrow" type="button" data-hero-next aria-label="Banner tiếp theo">›</button>
+      <button class="hero-pause" type="button" data-hero-toggle aria-label="Tạm dừng trình chiếu" aria-pressed="false">Ⅱ</button>
+    </div>
+    {% endif %}
+  {% else %}
+  <article class="hero-slide is-active"><div class="hero-copy"><span class="eyebrow">Đồ dùng mỗi ngày, chọn lọc kỹ</span><h1>Thêm chút xanh cho nhịp sống.</h1><p>Những món đồ thiết thực, thiết kế tinh giản và đồng hành cùng bạn trong công việc lẫn những khoảng nghỉ.</p><a class="button" href="#products">Khám phá bộ sưu tập <span aria-hidden="true">→</span></a></div></article>
+  {% endif %}
+</section>
 <section class="feature-strip" aria-label="Cam kết mua sắm"><div class="feature"><span class="feature-icon">✓</span><div><strong>Sản phẩm chọn lọc</strong><span>Ưu tiên chất lượng và công năng</span></div></div><div class="feature"><span class="feature-icon">↗</span><div><strong>Giao hàng toàn quốc</strong><span>Miễn phí đơn từ 500.000 ₫</span></div></div><div class="feature"><span class="feature-icon">↺</span><div><strong>Đổi trả dễ dàng</strong><span>Hỗ trợ trong vòng 7 ngày</span></div></div></section>
-<section id="products"><div class="section-heading"><div><span class="eyebrow">Mộc chọn cho bạn</span><h2>Sản phẩm nổi bật</h2><p>{{ products|length }} sản phẩm đang có sẵn</p></div></div>
-<div class="toolbar"><form class="filters" method="get" action="/shop"><select name="category" aria-label="Lọc theo danh mục" onchange="this.form.submit()"><option value="">Tất cả danh mục</option>{% for c in categories %}<option value="{{ c.slug }}" {% if c.slug==selected_category %}selected{% endif %}>{{ c.name }}</option>{% endfor %}</select><input class="input" name="q" placeholder="Tìm món đồ bạn cần..." value="{{ search }}" aria-label="Tìm sản phẩm"><button class="button">Tìm kiếm</button></form></div>
-<div class="grid">{% for p in products %}{{ product_card(p) }}{% else %}{{ empty_state('Chưa tìm thấy sản phẩm', 'Thử từ khóa khác hoặc chọn danh mục khác nhé.', '/shop', 'Xem tất cả sản phẩm') }}{% endfor %}</div></section>
+{% endif %}
+<section id="products" class="catalog-section"><div class="section-heading"><div><span class="eyebrow">{% if selected_category_name %}Danh mục{% elif search %}Tìm kiếm{% else %}Mộc chọn cho bạn{% endif %}</span><h1>{% if selected_category_name %}{{ selected_category_name }}{% elif search %}Kết quả cho “{{ search }}”{% else %}Sản phẩm nổi bật{% endif %}</h1><p>{{ total_products }} sản phẩm{% if selected_brand %} · {{ selected_brand }}{% endif %}</p></div></div>
+<div class="toolbar"><form class="filters" method="get" action="/shop">
+  <label class="visually-hidden" for="catalog-category">Danh mục</label><select id="catalog-category" name="category"><option value="">Tất cả danh mục</option>{% for c in categories %}<option value="{{ c.slug }}" {% if c.slug==selected_category %}selected{% endif %}>{% if c.parent_id %}　↳ {% endif %}{{ c.name }}</option>{% endfor %}</select>
+  <label class="visually-hidden" for="catalog-brand">Thương hiệu</label><select id="catalog-brand" name="brand"><option value="">Tất cả thương hiệu</option>{% for b in brands %}<option value="{{ b.slug }}" {% if b.slug==selected_brand %}selected{% endif %}>{{ b.name }}</option>{% endfor %}</select>
+  <label class="visually-hidden" for="catalog-sort">Sắp xếp</label><select id="catalog-sort" name="sort">{% if search %}<option value="relevance" {% if sort=='relevance' %}selected{% endif %}>Liên quan</option>{% endif %}<option value="newest" {% if sort=='newest' %}selected{% endif %}>Mới nhất</option><option value="popular" {% if sort=='popular' %}selected{% endif %}>Bán chạy</option><option value="rating" {% if sort=='rating' %}selected{% endif %}>Đánh giá cao</option><option value="price_asc" {% if sort=='price_asc' %}selected{% endif %}>Giá thấp đến cao</option><option value="price_desc" {% if sort=='price_desc' %}selected{% endif %}>Giá cao đến thấp</option></select>
+  <label class="visually-hidden" for="catalog-search">Tìm sản phẩm</label><input id="catalog-search" class="input" name="q" list="product-search-suggestions" data-search-suggest autocomplete="off" placeholder="Tìm tên, mô tả, thương hiệu..." value="{{ search }}"><datalist id="product-search-suggestions"></datalist><button class="button">Tìm sản phẩm</button>
+</form></div>
+{% if search and search_mode=='hybrid' %}<p class="catalog-result-note">Kết quả được gợi ý theo nội dung và ngữ nghĩa sản phẩm.</p>{% elif search and search_used_fallback %}<p class="catalog-result-note">Đang hiển thị kết quả tìm kiếm theo từ khóa.</p>{% endif %}
+<div class="catalog-result-note">Hiển thị {{ products|length }} trong {{ total_products }} sản phẩm</div>
+<div class="grid">{% for p in products %}{{ product_card(p, csrf_token) }}{% else %}{{ empty_state('Chưa tìm thấy sản phẩm', 'Thử từ khóa khác hoặc điều chỉnh bộ lọc nhé.', '/shop', 'Xóa bộ lọc') }}{% endfor %}</div>
+{{ pagination(page, pages, '/shop', pagination_query) }}</section>
 {% endblock %}

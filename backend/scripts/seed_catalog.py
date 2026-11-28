@@ -246,7 +246,10 @@ def seed(data: dict[str, Any], rate: Decimal) -> dict[str, int]:
               VALUES (:id,:category,:name,:slug,:description,:price,:stock,:image,TRUE,:brand,:original,:short,
               CAST(:specs AS jsonb),:tags,:sold,:rating,:rating_count,:featured,:sale_ends)
               ON CONFLICT(slug) DO UPDATE SET category_id=EXCLUDED.category_id,name=EXCLUDED.name,description=EXCLUDED.description,
-              price=EXCLUDED.price,stock=EXCLUDED.stock,image_url=EXCLUDED.image_url,brand_id=EXCLUDED.brand_id,
+              price=EXCLUDED.price,stock=EXCLUDED.stock,
+              image_url=CASE WHEN EXISTS (SELECT 1 FROM commerce.product_images pi
+                WHERE pi.product_id=products.product_id AND pi.storage_provider='cloudinary')
+                THEN products.image_url ELSE EXCLUDED.image_url END,brand_id=EXCLUDED.brand_id,
               original_price=EXCLUDED.original_price,short_description=EXCLUDED.short_description,specs=EXCLUDED.specs,
               tags=EXCLUDED.tags,sold_count=EXCLUDED.sold_count,rating_avg=EXCLUDED.rating_avg,rating_count=EXCLUDED.rating_count,
               is_featured=EXCLUDED.is_featured,sale_ends_at=EXCLUDED.sale_ends_at,updated_at=now()"""),
@@ -257,9 +260,12 @@ def seed(data: dict[str, Any], rate: Decimal) -> dict[str, int]:
                "featured":featured,"sale_ends":now+timedelta(days=7) if discount_pct>0 else None})
             product_id = str(uuid5(NAMESPACE_URL,f"dummyjson-product:{source_id}"))
             counts["products"] += 1
-            conn.execute(text("""INSERT INTO commerce.product_images(product_id,url,alt,sort_order)
-              VALUES (:product,:url,:alt,0) ON CONFLICT(product_id,url) DO UPDATE SET alt=EXCLUDED.alt"""),
-              {"product":product_id,"url":image_url,"alt":f"Minh họa {child_name.lower()} - {name}"})
+            has_cloud_gallery=conn.execute(text("SELECT 1 FROM commerce.product_images WHERE product_id=:product AND storage_provider='cloudinary' LIMIT 1"),
+                                           {"product":product_id}).first()
+            if not has_cloud_gallery:
+                conn.execute(text("""INSERT INTO commerce.product_images(product_id,url,alt,sort_order)
+                  VALUES (:product,:url,:alt,0) ON CONFLICT(product_id,url) DO UPDATE SET alt=EXCLUDED.alt"""),
+                  {"product":product_id,"url":image_url,"alt":f"Minh họa {child_name.lower()} - {name}"})
             counts["images"] += 1
 
             source_reviews = raw.get("reviews") or []
@@ -276,16 +282,21 @@ def seed(data: dict[str, Any], rate: Decimal) -> dict[str, int]:
                 counts["reviews"] += 1
 
         banners = [
-            ("Khám phá công nghệ mới", "Thiết bị tiện ích cho công việc và giải trí", "cong-nghe"),
-            ("Làm mới không gian sống", "Những món đồ thiết thực được chọn lọc", "nha-cua"),
-            ("Chăm chút phong cách mỗi ngày", "Lựa chọn phù hợp cho nhịp sống hiện đại", "thoi-trang-nu"),
+            ("Âm thanh theo cách riêng của bạn", "Tai nghe không dây gọn nhẹ, sẵn sàng đồng hành cùng bạn mỗi ngày.", "tai-nghe-khong-day", "/shop/products/tai-nghe-khong-day"),
+            ("Giữ trọn nhiệt độ, theo bạn cả ngày", "Bình giữ nhiệt tiện dụng cho bàn làm việc, lớp học và những chuyến đi.", "binh-giu-nhiet", "/shop/products/binh-giu-nhiet"),
+            ("Lên kế hoạch cho tuần mới", "Một cuốn sổ nhỏ giúp bạn gom lại ý tưởng và việc cần làm.", "so-ke-hoach-tuan", "/shop/products/so-ke-hoach-tuan"),
+            ("Thắp sáng góc nhà yêu thích", "Khám phá chiếc đèn bàn tinh giản cho không gian thêm ấm áp.", "demo-table-lamp-47", "/shop/products/demo-table-lamp-47"),
         ]
-        for order, (title, subtitle, parent_slug) in enumerate(banners, start=1):
+        for order, (title, subtitle, product_slug, link_url) in enumerate(banners, start=1):
+            image_url = conn.execute(text("SELECT image_url FROM commerce.products WHERE slug=:slug"),
+                                     {"slug":product_slug}).scalar_one_or_none()
+            if not image_url:
+                raise RuntimeError(f"Không tìm thấy ảnh banner cho sản phẩm {product_slug}")
             conn.execute(text("""INSERT INTO commerce.banners(title,subtitle,image_url,link_url,position,sort_order,active,starts_at,ends_at)
               VALUES (:title,:subtitle,:image,:link,'home_hero',:sort,TRUE,NULL,NULL)
               ON CONFLICT(position,title) DO UPDATE SET subtitle=EXCLUDED.subtitle,image_url=EXCLUDED.image_url,
               link_url=EXCLUDED.link_url,sort_order=EXCLUDED.sort_order,active=TRUE"""),
-              {"title":title,"subtitle":subtitle,"image":f"/static/products/{parent_slug}.svg","link":"/shop","sort":order})
+              {"title":title,"subtitle":subtitle,"image":image_url,"link":link_url,"sort":order})
         counts["banners"] = len(banners)
     return counts
 

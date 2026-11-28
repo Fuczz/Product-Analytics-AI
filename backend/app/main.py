@@ -4,6 +4,7 @@ import hmac
 import json
 import os
 import secrets
+import logging
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -18,25 +19,53 @@ from sqlalchemy import text
 
 from . import ai, analytics as an
 from .db import engine
+from .logging_config import configure_logging
 from .schemas import EventIn
 
+configure_logging()
+
+PRODUCTION = os.getenv("APP_ENV", "development").lower() == "production"
 SECRET = os.getenv("JWT_SECRET", "dev-secret-change-me")
 WRITE_KEY = os.getenv("WRITE_KEY", "demo-write-key")
-DEMO_USERS = [("admin", "admin123", "admin"), ("product", "product123", "product"),
-              ("marketing", "marketing123", "marketing")]
+logger = logging.getLogger("moc_market")
+if PRODUCTION:
+    required = ("JWT_SECRET", "WRITE_KEY", "POSTGRES_PASSWORD", "DASH_USERNAME", "DASH_PASSWORD", "DASH_SECRET_KEY",
+                "BOOTSTRAP_ADMIN_USERNAME", "BOOTSTRAP_ADMIN_PASSWORD")
+    missing = [name for name in required if not os.getenv(name)]
+    weak = {"dev-secret-change-me", "demo-write-key", "dashboard123", "dev-only-change-before-deploy"}
+    secrets_to_check = [SECRET, WRITE_KEY, os.getenv("DASH_SECRET_KEY", ""), os.getenv("POSTGRES_PASSWORD", "")]
+    placeholders = any(value.startswith("REPLACE_WITH") for value in [*secrets_to_check,
+                      os.getenv("DASH_PASSWORD", ""), os.getenv("BOOTSTRAP_ADMIN_PASSWORD", "")])
+    if (missing or placeholders or any(value in weak or len(value) < 32 for value in secrets_to_check[:3])
+            or len(secrets_to_check[3]) < 16 or len(set(secrets_to_check)) != len(secrets_to_check)):
+        raise RuntimeError(f"Invalid production secrets/configuration; missing={missing}, secrets must be unique and >=32 chars")
+    if os.getenv("DASH_PASSWORD") in weak or len(os.getenv("DASH_SECRET_KEY", "")) < 32 or len(os.getenv("BOOTSTRAP_ADMIN_PASSWORD", "")) < 12:
+        raise RuntimeError("Production Dash/admin credentials do not meet minimum strength")
+
+DEMO_USERS = ([ (os.getenv("BOOTSTRAP_ADMIN_USERNAME", "admin"), os.getenv("BOOTSTRAP_ADMIN_PASSWORD", ""), "admin") ]
+              if PRODUCTION else [("admin", "admin123", "admin"), ("product", "product123", "product"),
+                                 ("marketing", "marketing123", "marketing")])
 DEFAULT_ROLE_PERMISSIONS = {
     "admin": ["overview:view", "funnel:view", "funnel:export", "retention:view", "segments:view", "journey:view",
               "alerts:view", "alerts:run", "ai:generate", "ab_brief:generate", "tracking:view", "tracking:manage",
               "users:manage", "roles:manage", "audit:view", "settings:edit", "catalog:view", "catalog:manage",
-              "orders:view", "orders:manage", "customers:view"],
+              "orders:view", "orders:manage", "customers:view", "promotions:view", "promotions:manage",
+              "reviews:view", "reviews:manage"],
     "product": ["overview:view", "funnel:view", "retention:view", "segments:view", "journey:view", "alerts:view",
-                "ai:generate", "ab_brief:generate", "tracking:view", "catalog:view", "catalog:manage"],
-    "marketing": ["overview:view", "funnel:view", "segments:view", "ab_brief:generate", "catalog:view"],
+                "ai:generate", "ab_brief:generate", "tracking:view", "catalog:view", "catalog:manage",
+                "reviews:view", "reviews:manage"],
+    "marketing": ["overview:view", "funnel:view", "segments:view", "ab_brief:generate", "catalog:view",
+                  "promotions:view", "promotions:manage"],
 }
 
-app = FastAPI(title="Commerce Product Analytics")
+app = FastAPI(title="Commerce Product Analytics", docs_url=None if PRODUCTION else "/docs",
+              redoc_url=None if PRODUCTION else "/redoc", openapi_url=None if PRODUCTION else "/openapi.json")
 app.mount("/static", StaticFiles(directory=str(Path(__file__).parent / "static")), name="static")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()]
+if PRODUCTION and ("*" in origins or not origins):
+    raise RuntimeError("Production CORS_ORIGINS must list explicit HTTPS origins")
+app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+                   allow_headers=["Authorization", "Content-Type", "X-Write-Key"])
 bearer = HTTPBearer()
 
 
@@ -47,11 +76,16 @@ async def http_error_page(request: Request, exc: HTTPException):
         templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
         if exc.status_code == 404:
             return templates.TemplateResponse(request, "errors/404.html", {
-                "request":request, "customer_id":None, "cart_count":0, "layout_categories":[]
+                "request":request, "customer_id":None, "cart_count":0, "layout_categories":[], "csrf_token":""
             }, status_code=404)
+        if exc.status_code == 403:
+            return templates.TemplateResponse(request, "errors/403.html", {
+                "request":request, "customer_id":None, "cart_count":0, "layout_categories":[], "csrf_token":"",
+                "message":exc.detail
+            }, status_code=403)
         if exc.status_code >= 500:
             return templates.TemplateResponse(request, "errors/500.html", {
-                "request":request, "customer_id":None, "cart_count":0, "layout_categories":[]
+                "request":request, "customer_id":None, "cart_count":0, "layout_categories":[], "csrf_token":""
             }, status_code=exc.status_code)
     return JSONResponse({"detail":exc.detail}, status_code=exc.status_code, headers=exc.headers)
 
@@ -62,7 +96,7 @@ async def unexpected_error_page(request: Request, exc: Exception):
         from fastapi.templating import Jinja2Templates
         templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
         return templates.TemplateResponse(request, "errors/500.html", {
-            "request":request, "customer_id":None, "cart_count":0, "layout_categories":[]
+            "request":request, "customer_id":None, "cart_count":0, "layout_categories":[], "csrf_token":""
         }, status_code=500)
     return JSONResponse({"detail":"Internal Server Error"}, status_code=500)
 
@@ -89,6 +123,8 @@ def verify_pw(password:str,stored:str)->bool:
 @app.on_event("startup")
 def seed_users():
     with engine.begin() as c:
+        # A transaction-scoped advisory lock prevents simultaneous migration runs across API workers.
+        c.execute(text("SELECT pg_advisory_xact_lock(712034251)"))
         migration_dir = Path(__file__).parent / "migrations"
         for migration_file in sorted(migration_dir.glob("[0-9]*.sql")):
             migration = migration_file.read_text(encoding="utf-8")
@@ -112,8 +148,36 @@ def seed_users():
         c.execute(text("DELETE FROM analytics.alerts a USING analytics.alerts b WHERE a.metric=b.metric AND a.day=b.day AND a.id>b.id"))
         c.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ux_alerts_metric_day ON analytics.alerts(metric,day)"))
         for u, p, r in DEMO_USERS:
-            c.execute(text("INSERT INTO app_users(username,password_hash,role) VALUES (:u,:h,:r) ON CONFLICT DO NOTHING"),
+            c.execute(text("INSERT INTO app_users(username,password_hash,role,active) VALUES (:u,:h,:r,TRUE) ON CONFLICT(username) DO NOTHING"),
                       {"u": u, "h": hash_pw(p), "r": r})
+        if PRODUCTION:
+            # Apply the bootstrap credential once. Runtime restarts must not reset
+            # a password changed later through the staff account workflow.
+            bootstrap = os.environ["BOOTSTRAP_ADMIN_USERNAME"]
+            configured = c.execute(text("SELECT value FROM app_settings WHERE key='production.bootstrap_admin_configured'")).scalar()
+            if not configured:
+                c.execute(text("""INSERT INTO app_users(username,password_hash,role,active)
+                    VALUES (:u,:h,'admin',TRUE) ON CONFLICT(username) DO UPDATE SET
+                    password_hash=EXCLUDED.password_hash,role='admin',active=TRUE"""),
+                          {"u": bootstrap, "h": hash_pw(os.environ["BOOTSTRAP_ADMIN_PASSWORD"])})
+                c.execute(text("""INSERT INTO app_settings(key,value,updated_at)
+                    VALUES ('production.bootstrap_admin_configured','true'::jsonb,now())
+                    ON CONFLICT(key) DO UPDATE SET value='true'::jsonb,updated_at=now()"""))
+            c.execute(text("""UPDATE app_users SET active=FALSE
+                WHERE username IN ('admin','product','marketing') AND username<>:bootstrap"""),
+                      {"bootstrap": bootstrap})
+    # Load the local text model before accepting traffic so the first buyer
+    # search does not pay the model/ONNX cold-start cost. Keep the API usable
+    # with keyword fallback if model download or initialization is unavailable.
+    try:
+        from .embeddings import get_embedding_provider
+        get_embedding_provider().embed_query("mộc market tìm kiếm sản phẩm")
+        logger.info("Local text search embedding model is ready")
+    except Exception as exc:
+        logger.warning("Local text search model warmup failed; keyword fallback remains available (%s)",
+                       type(exc).__name__)
+    if PRODUCTION:
+        logger.info("Production API initialized; demo users are disabled")
 
 
 # ---------------- RBAC ----------------
@@ -272,7 +336,8 @@ def admin_permissions():
     return ["overview:view", "funnel:view", "funnel:export", "retention:view", "segments:view", "journey:view",
             "alerts:view", "alerts:run", "ai:generate", "ab_brief:generate", "tracking:view", "tracking:manage",
             "users:manage", "roles:manage", "audit:view", "settings:edit", "catalog:view", "catalog:manage",
-            "orders:view", "orders:manage", "customers:view"]
+            "orders:view", "orders:manage", "customers:view", "promotions:view", "promotions:manage",
+            "reviews:view", "reviews:manage"]
 
 
 @app.get("/admin/roles", dependencies=[Depends(authorize("roles:manage"))])
@@ -418,8 +483,13 @@ def retention(weeks: int = 8):
 
 
 @app.get("/analytics/segments", dependencies=[Depends(authorize("segments:view"))])
-def segments():
-    return an.segments()
+def segments(mode: str = "rfm"):
+    return an.segments(mode=mode)
+
+
+@app.get("/analytics/search", dependencies=[Depends(authorize("overview:view"))])
+def search_analytics(days: int = 30):
+    return an.search_insights(days)
 
 
 @app.get("/analytics/journey", dependencies=[Depends(authorize("journey:view"))])

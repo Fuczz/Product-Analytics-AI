@@ -6,7 +6,8 @@ import { AuthProvider, useAuth } from './auth/AuthProvider';
 import { Layout } from './components/Layout';
 import { Login } from './pages/Login';
 import { Dashboard } from './pages/Dashboard';
-import { AIPage, AdminPlaceholder, AlertsPage, AuditPage, CommercePage, FunnelPage, JourneyPage, RetentionPage, RolesPage, SegmentsPage, SettingsPage, TrackingPage, UsersPage } from './pages/FeaturePages';
+import { AIPage, AdminPlaceholder, AlertsPage, AuditPage, FunnelPage, JourneyPage, RetentionPage, RolesPage, SegmentsPage, SettingsPage, TrackingPage, UsersPage } from './pages/FeaturePages';
+import { CommerceAdminPage } from './pages/CommerceAdminPage';
 import './styles.css';
 import './admin.css';
 
@@ -29,7 +30,7 @@ function App(){return <Routes><Route path="/login" element={<LoginRoute/>}/><Rou
   <Route path="settings" element={<Gate permission="settings:edit"><SettingsPage/></Gate>}/>
   <Route path="tracking" element={<Gate permission="tracking:view"><TrackingPage/></Gate>}/>
   <Route path="audit" element={<Gate permission="audit:view"><AuditPage/></Gate>}/>
-  <Route path="commerce" element={<Gate permission="catalog:view"><CommercePage/></Gate>}/>
+  <Route path="commerce" element={<Gate permission="catalog:view"><CommerceAdminPage/></Gate>}/>
   <Route path="*" element={<AdminPlaceholder title="Không tìm thấy trang"/>}/>
 </Route></Route></Routes>;}
 ReactDOM.createRoot(document.getElementById('root')!).render(<React.StrictMode><QueryClientProvider client={queryClient}><BrowserRouter><AuthProvider><App/></AuthProvider></BrowserRouter></QueryClientProvider></React.StrictMode>);

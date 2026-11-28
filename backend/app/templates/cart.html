@@ -1,1 +1,28 @@
-{% extends "base.html" %}{% from "components/ui.html" import empty_state, price %}{% block title %}Giỏ hàng · Mộc Market{% endblock %}{% block content %}<h1>Giỏ hàng</h1>{% if items %}<section class="panel"><div style="overflow:auto"><table class="table"><thead><tr><th>Sản phẩm</th><th>Giá</th><th>Số lượng</th><th>Tạm tính</th><th></th></tr></thead><tbody>{% for i in items %}<tr><td><a href="/shop/products/{{ i.slug }}">{{ i.name }}</a></td><td>{{ price(i.price) }}</td><td><form class="row-actions" method="post" action="/shop/cart/update"><input type="hidden" name="product_id" value="{{ i.product_id }}"><label class="visually-hidden" for="quantity-{{ loop.index }}">Số lượng {{ i.name }}</label><input id="quantity-{{ loop.index }}" class="input quantity" type="number" name="quantity" value="{{ i.quantity }}" min="0" max="{{ i.stock }}"><button class="button light">Cập nhật</button></form></td><td>{{ price(i.line_total) }}</td><td class="muted">Nhập 0 để xóa</td></tr>{% endfor %}</tbody></table></div><div class="right" style="padding-top:20px"><div class="muted">Tạm tính (phí giao hàng tính ở bước tiếp theo)</div><div class="total">{{ price(subtotal) }}</div><a class="button" href="/shop/checkout">Tiến hành đặt hàng</a></div></section>{% else %}{{ empty_state('Giỏ hàng đang trống', 'Chọn một sản phẩm bạn yêu thích để bắt đầu.', '/shop', 'Khám phá sản phẩm') }}{% endif %}{% endblock %}
+{% extends "base.html" %}
+{% from "components/ui.html" import empty_state, price, product_image, flash_message %}
+{% block title %}Giỏ hàng · Mộc Market{% endblock %}
+{% block content %}
+<header class="cart-heading"><div><span class="eyebrow">Mộc Market</span><h1>Giỏ hàng</h1><p>{{ items|length }} sản phẩm đang chờ bạn</p></div><a class="button light" href="/shop">Tiếp tục mua sắm</a></header>
+{{ flash_message(error) }}
+{% if items %}
+<div class="cart-layout">
+  <section class="cart-lines" aria-label="Sản phẩm trong giỏ">
+    {% for i in items %}
+    <article class="panel cart-item">
+      <a class="cart-item-image" href="/shop/products/{{ i.slug }}" aria-label="Xem {{ i.name }}">{{ product_image(i) }}</a>
+      <div class="cart-item-main">
+        <div class="cart-item-title"><div><span class="category-label">{% if not i.active %}Ngừng kinh doanh{% elif i.stock <= 0 %}Hết hàng{% else %}Còn {{ i.stock }} chiếc{% endif %}</span><h2><a href="/shop/products/{{ i.slug }}">{{ i.name }}</a></h2></div><strong class="cart-item-price">{{ price(i.price) }}</strong></div>
+        {% if not i.active %}<p class="cart-stock-warning">Sản phẩm này đã ngừng bán. Hãy xóa khỏi giỏ để tiếp tục.</p>{% elif i.quantity > i.stock %}<p class="cart-stock-warning">Số lượng trong giỏ vượt tồn kho hiện tại ({{ i.stock }} chiếc). Vui lòng giảm số lượng.</p>{% elif i.stock <= 0 %}<p class="cart-stock-warning">Sản phẩm tạm hết hàng. Bạn có thể xóa khỏi giỏ.</p>{% endif %}
+        <div class="cart-item-controls">
+          {% if i.active and i.stock > 0 %}<form class="cart-quantity-form" method="post" action="/shop/cart/update"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="product_id" value="{{ i.product_id }}"><label for="quantity-{{ loop.index }}">Số lượng</label><input id="quantity-{{ loop.index }}" class="input quantity" type="number" name="quantity" value="{{ i.quantity }}" min="1" max="{{ [i.stock, 99]|min }}" inputmode="numeric"><button class="button light" type="submit">Cập nhật</button></form>{% endif %}
+          <form method="post" action="/shop/cart/update"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="product_id" value="{{ i.product_id }}"><input type="hidden" name="quantity" value="0"><button class="button-link" type="submit" aria-label="Xóa {{ i.name }} khỏi giỏ">Xóa sản phẩm</button></form>
+        </div>
+      </div>
+      <div class="cart-item-total"><span>Tạm tính</span><strong>{{ price(i.line_total) }}</strong></div>
+    </article>
+    {% endfor %}
+  </section>
+  <aside class="panel cart-summary" aria-labelledby="cart-summary-title"><span class="eyebrow">Tóm tắt</span><h2 id="cart-summary-title">Đơn hàng</h2><div class="summary-row"><span>Tạm tính</span><strong>{{ price(subtotal) }}</strong></div><div class="summary-row"><span>Giao hàng</span><span>Tính ở bước tiếp theo</span></div><div class="summary-total"><span>Tổng tạm tính</span>{{ price(subtotal, 'price') }}</div>{% if unavailable %}<p class="cart-stock-warning">Cập nhật tình trạng hàng trước khi đặt.</p><button class="button cart-checkout-button" disabled>Tiến hành đặt hàng</button>{% else %}<a class="button cart-checkout-button" href="/shop/checkout">Tiến hành đặt hàng <span aria-hidden="true">→</span></a>{% endif %}<p class="cart-summary-note">Thanh toán COD · Phí giao hàng được xác nhận trước khi đặt đơn.</p></aside>
+</div>
+{% else %}{{ empty_state('Giỏ hàng đang trống', 'Chọn một sản phẩm bạn yêu thích để bắt đầu.', '/shop', 'Khám phá sản phẩm') }}{% endif %}
+{% endblock %}

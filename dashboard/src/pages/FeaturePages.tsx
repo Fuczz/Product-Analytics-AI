@@ -59,7 +59,7 @@ export function RolesPage() {
  const grouped=(pq.data??[]).reduce<Record<string,Record<string,string>>>((acc,permission)=>{const [resource,action]=permission.split(':');(acc[resource]??={})[action]=permission;return acc;},{});
  const groups:Record<string,string[]>={
    'TỔNG QUAN':['overview'], 'PHÂN TÍCH':['funnel','retention','segments','journey'], 'CẢNH BÁO':['alerts'],
-   'AI & THỬ NGHIỆM':['ai','ab_brief'], 'DỮ LIỆU & TÍCH HỢP':['tracking'], 'THƯƠNG MẠI':['catalog','orders','customers'], 'QUẢN TRỊ':['users','roles','audit','settings'],
+   'AI & THỬ NGHIỆM':['ai','ab_brief'], 'DỮ LIỆU & TÍCH HỢP':['tracking'], 'THƯƠNG MẠI':['catalog','orders','customers','promotions','reviews'], 'QUẢN TRỊ':['users','roles','audit','settings'],
  };
  const cells:[string,string][]=[['Xem','view'],['Xuất','export'],['Chạy','run'],['Quản lý','manage']];
  const permissionFor=(resource:string,action:string)=>grouped[resource]?.[action]??(action==='run'?grouped[resource]?.generate:action==='manage'?grouped[resource]?.edit:undefined);

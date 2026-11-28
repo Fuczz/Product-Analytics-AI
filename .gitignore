@@ -1,0 +1,8 @@
+.env
+.env.*
+!.env.example
+!.env.prod.example
+backups/
+*.dump
+__pycache__/
+*.py[cod]

@@ -95,10 +95,15 @@ def retention(max_weeks: int = 8) -> dict:
 SEG_NAMES = ["Khách hàng giá trị cao", "Khách mua thường xuyên", "Khách có tiềm năng", "Khách cần kích hoạt lại"]
 
 
-def segments(k: int = 4) -> list[dict]:
+def segments(k: int = 4, mode: str = "rfm") -> list[dict]:
+    if mode in {"preference", "rfm_preference", "interest"}:
+        from .preferences import preference_segments
+        return preference_segments()
     df = q("""WITH order_features AS (
-       SELECT customer_id,count(*) FILTER(WHERE status<>'cancelled') AS frequency,
-        coalesce(sum(total) FILTER(WHERE payment_status='paid'),0) AS monetary,max(created_at) AS last_order
+       -- RFM is based on completed revenue, not pending COD orders or failed/refunded payments.
+       SELECT customer_id,count(*) FILTER(WHERE payment_status='paid' AND status<>'cancelled') AS frequency,
+        coalesce(sum(total) FILTER(WHERE payment_status='paid' AND status<>'cancelled'),0) AS monetary,
+        max(created_at) FILTER(WHERE payment_status='paid' AND status<>'cancelled') AS last_order
        FROM commerce.orders GROUP BY customer_id),
       event_features AS (SELECT customer_id,max(ts) AS last_event FROM analytics.events
         WHERE customer_id IS NOT NULL GROUP BY customer_id)
@@ -107,18 +112,23 @@ def segments(k: int = 4) -> list[dict]:
         coalesce(o.frequency,0) AS frequency,coalesce(o.monetary,0) AS monetary
        FROM commerce.customers c LEFT JOIN order_features o USING(customer_id)
        LEFT JOIN event_features e USING(customer_id)""")
-    if len(df) < k:
+    if k < 2 or len(df) < k:
         return []
     cols = ["recency", "frequency", "monetary"]
     X = StandardScaler().fit_transform(np.log1p(df[cols].astype(float).clip(lower=0)))
-    df["cluster"] = KMeans(n_clusters=k, n_init=10, random_state=42).fit_predict(X)
+    # Duplicate RFM profiles can produce fewer distinct clusters than requested.
+    # Cap k to distinct feature rows so the API never returns empty/unstable segments.
+    effective_k = min(k, len(np.unique(X, axis=0)))
+    if effective_k < 2:
+        return []
+    df["cluster"] = KMeans(n_clusters=effective_k, n_init=10, random_state=42).fit_predict(X)
     profile = df.groupby("cluster")[cols].mean()
     score = profile["frequency"].rank() + profile["monetary"].rank() - profile["recency"].rank()
     order = list(score.sort_values(ascending=False).index)
     result = []
     for rank, cluster in enumerate(order):
         sub = df[df.cluster == cluster]
-        result.append({"segment": SEG_NAMES[rank] if k == 4 else f"Nhóm {rank + 1}",
+        result.append({"segment": SEG_NAMES[rank] if effective_k == 4 else f"Nhóm {rank + 1}",
           "customers": int(len(sub)), "users": int(len(sub)), "pct": round(len(sub) / len(df), 3),
           "avg_recency_days": round(float(profile.loc[cluster,"recency"]),1),
           "avg_orders": round(float(profile.loc[cluster,"frequency"]),1),
@@ -126,6 +136,52 @@ def segments(k: int = 4) -> list[dict]:
           "avg_sessions": round(float(profile.loc[cluster,"frequency"]),1),
           "avg_learning_actions": round(float(profile.loc[cluster,"monetary"]),2)})
     return result
+
+
+def search_insights(days: int = 30) -> dict:
+    days=min(max(int(days),1),365)
+    rows=q("""WITH searches AS (
+      SELECT id,session_id,ts,properties->>'query' AS query,coalesce(properties->>'mode','keyword') AS mode,
+        nullif(properties->>'result_count','')::int AS result_count
+      FROM analytics.events WHERE event_name='search' AND ts>=now()-make_interval(days=>:days)
+        AND coalesce(properties->>'query','')<>''), enriched AS (
+      SELECT s.*,
+        EXISTS(SELECT 1 FROM analytics.events v WHERE v.session_id=s.session_id AND v.event_name='view_product'
+          AND v.ts>=s.ts AND v.properties->>'ref'='search' AND v.properties->>'query'=s.query) AS clicked,
+        EXISTS(SELECT 1 FROM analytics.events p WHERE p.session_id=s.session_id AND p.event_name='purchase'
+          AND p.ts>=s.ts) AS purchased
+      FROM searches s)
+      SELECT * FROM enriched""",days=days)
+    if rows.empty:
+        return {"total_searches":0,"no_result_rate":0.0,"click_rate":0.0,"purchase_rate":0.0,
+                "top_queries":[],"by_mode":[],"rising_queries":[]}
+    total=len(rows)
+    def summarize(frame:pd.DataFrame)->dict:
+        known=frame["result_count"].notna()
+        no_result=float(frame.loc[known,"result_count"].eq(0).mean()) if known.any() else 0.0
+        return {"searches":int(len(frame)),"no_result_rate":round(no_result,3),
+                "click_rate":round(float(frame["clicked"].mean()),3),"purchase_rate":round(float(frame["purchased"].mean()),3)}
+    summary=summarize(rows)
+    grouped=rows.groupby("query",dropna=True).agg(searches=("id","count"),no_result_rate=("result_count",lambda s:float(s[s.notna()].eq(0).mean()) if s.notna().any() else 0.0),
+      click_rate=("clicked","mean"),purchase_rate=("purchased","mean")).reset_index().sort_values(["searches","query"],ascending=[False,True])
+    top=[{"query":str(row.query),"searches":int(row.searches),"no_result_rate":round(float(row.no_result_rate),3),
+          "click_rate":round(float(row.click_rate),3),"purchase_rate":round(float(row.purchase_rate),3)}
+         for row in grouped.head(10).itertuples()]
+    by_mode=[]
+    for name,frame in rows.groupby("mode"):
+        by_mode.append({"mode":str(name),**summarize(frame)})
+    current_start=pd.Timestamp.now(tz="UTC")-pd.Timedelta(days=7)
+    previous_start=current_start-pd.Timedelta(days=7)
+    recent=rows[rows.ts>=current_start].groupby("query").size()
+    previous=rows[(rows.ts>=previous_start)&(rows.ts<current_start)].groupby("query").size()
+    rising=[]
+    for query,count in recent.sort_values(ascending=False).items():
+        old=int(previous.get(query,0))
+        if int(count)>=2 and int(count)>old:
+            rising.append({"query":str(query),"last_7_days":int(count),"prior_7_days":old,
+                           "growth":round((int(count)-old)/max(old,1),2)})
+        if len(rising)>=10: break
+    return {"total_searches":total,**summary,"top_queries":top,"by_mode":by_mode,"rising_queries":rising}
 
 
 def journey(top: int = 25) -> list[dict]:

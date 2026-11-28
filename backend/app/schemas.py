@@ -3,7 +3,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+from urllib.parse import urlsplit
 
 ALLOWED_EVENTS = {
     "page_view", "view_category", "view_product", "search", "sign_up", "login",
@@ -72,7 +73,133 @@ class ProductWrite(BaseModel):
     is_featured: bool = False
     sale_ends_at: datetime | None = None
 
+    @field_validator("image_url")
+    @classmethod
+    def validate_product_image(cls, value: str | None) -> str | None:
+        return _validate_media_url(value)
+
+    @field_validator("images")
+    @classmethod
+    def validate_product_gallery(cls, value: list[str] | None) -> list[str] | None:
+        if value is not None:
+            return [_validate_media_url(item) or "" for item in value]
+        return value
+
 
 class OrderStatusUpdate(BaseModel):
     status: str
     payment_status: str | None = None
+
+
+class ProductImageUrlImport(BaseModel):
+    source_urls: list[str] = Field(min_length=1, max_length=12)
+
+    @field_validator("source_urls")
+    @classmethod
+    def validate_source_urls(cls, values: list[str]) -> list[str]:
+        checked=[]
+        for value in values:
+            value=value.strip()
+            parsed=urlsplit(value)
+            host=(parsed.hostname or "").lower()
+            if parsed.scheme!="https" or not host or parsed.username or parsed.password or parsed.fragment:
+                raise ValueError("Nguồn ảnh phải là URL HTTPS công khai hợp lệ")
+            if host in {"localhost","metadata.google.internal"} or host.endswith(".local"):
+                raise ValueError("Không nhận địa chỉ nội bộ làm nguồn ảnh")
+            if value not in checked: checked.append(value)
+        return checked
+
+
+class CategoryWrite(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    slug: str | None = Field(None, max_length=140)
+    parent_id: int | None = Field(None, ge=1)
+    icon: str | None = Field(None, max_length=100)
+    sort_order: int = Field(default=0, ge=0, le=10000)
+    active: bool = True
+
+
+class BrandWrite(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    slug: str | None = Field(None, max_length=140)
+    logo_url: str | None = Field(None, max_length=1000)
+    active: bool = True
+
+    @field_validator("logo_url")
+    @classmethod
+    def validate_logo_url(cls, value: str | None) -> str | None:
+        return _validate_media_url(value)
+
+
+class BannerWrite(BaseModel):
+    title: str = Field(min_length=2, max_length=180)
+    subtitle: str = Field(default="", max_length=500)
+    image_url: str | None = Field(None, max_length=1000)
+    link_url: str = Field(default="/shop", max_length=1000)
+    position: str = Field(default="home_hero", max_length=40)
+    sort_order: int = Field(default=0, ge=0, le=10000)
+    active: bool = True
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
+
+    @field_validator("image_url")
+    @classmethod
+    def validate_image_url(cls, value: str | None) -> str | None:
+        return _validate_media_url(value)
+
+    @field_validator("link_url")
+    @classmethod
+    def validate_link_url(cls, value: str) -> str:
+        value=value.strip()
+        parsed=urlsplit(value)
+        if value.startswith("/") and not value.startswith("//"):
+            return value
+        if parsed.scheme in {"http","https"} and parsed.netloc and not parsed.username and not parsed.password:
+            return value
+        raise ValueError("Đường dẫn banner phải là URL nội bộ hoặc http(s) hợp lệ")
+
+    @model_validator(mode="after")
+    def validate_schedule(self):
+        if self.starts_at and self.ends_at:
+            starts=self.starts_at.replace(tzinfo=None) if self.starts_at.tzinfo else self.starts_at
+            ends=self.ends_at.replace(tzinfo=None) if self.ends_at.tzinfo else self.ends_at
+            if ends<=starts: raise ValueError("Thời điểm kết thúc phải sau thời điểm bắt đầu")
+        return self
+
+
+class CouponWrite(BaseModel):
+    code: str = Field(min_length=3, max_length=40, pattern=r"^[A-Za-z0-9_-]+$")
+    discount_type: str
+    discount_value: float = Field(gt=0)
+    minimum_subtotal: float = Field(default=0, ge=0)
+    max_discount: float | None = Field(None, gt=0)
+    usage_limit: int | None = Field(None, ge=1)
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
+    active: bool = True
+
+    @field_validator("discount_type")
+    @classmethod
+    def validate_discount_type(cls, value: str) -> str:
+        if value not in {"percent", "fixed"}:
+            raise ValueError("discount_type phải là percent hoặc fixed")
+        return value
+
+    @field_validator("code")
+    @classmethod
+    def normalize_code(cls, value: str) -> str:
+        return value.strip().upper()
+
+
+def _validate_media_url(value: str | None) -> str | None:
+    if value is None or not value.strip(): return None
+    value=value.strip();parsed=urlsplit(value)
+    if value.startswith("/static/"):
+        return value
+    if parsed.scheme in {"http","https"} and parsed.netloc and not parsed.username and not parsed.password:
+        return value
+    raise ValueError("Ảnh chỉ được dùng URL https hoặc đường dẫn /static/")
+
+
+class ReviewModeration(BaseModel):
+    active: bool

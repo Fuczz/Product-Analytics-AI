@@ -1,0 +1,14 @@
+{$DOMAIN} {
+	encode zstd gzip
+	reverse_proxy api:8000
+}
+
+{$ADMIN_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy dashboard:80
+}
+
+{$ANALYTICS_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy analytics-dashboard:8050
+}

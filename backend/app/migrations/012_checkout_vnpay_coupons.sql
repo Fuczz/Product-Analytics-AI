@@ -1,0 +1,9 @@
+ALTER TABLE commerce.orders
+  ADD COLUMN IF NOT EXISTS coupon_id UUID REFERENCES commerce.coupons(coupon_id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS coupon_code TEXT,
+  ADD COLUMN IF NOT EXISTS discount_amount NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (discount_amount >= 0),
+  ADD COLUMN IF NOT EXISTS coupon_released BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS analytics_anon_id UUID,
+  ADD COLUMN IF NOT EXISTS analytics_session_id UUID,
+  ADD COLUMN IF NOT EXISTS purchase_event_emitted BOOLEAN NOT NULL DEFAULT FALSE;
+

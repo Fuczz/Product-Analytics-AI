@@ -2,6 +2,8 @@
 
 Website bán hàng mẫu và hệ thống phân tích hành vi thương mại điện tử. FastAPI phục vụ REST API, tracking và cửa hàng server-rendered bằng Jinja2; PostgreSQL lưu dữ liệu giao dịch và sự kiện; Dash + Plotly hiển thị phân tích hành vi; React admin phục vụ quản lý tài khoản, phân quyền, sản phẩm và đơn hàng. Mỗi phần có một vai trò riêng, không dùng React thay cho dashboard phân tích trong yêu cầu.
 
+Storefront có trợ lý catalog: tìm bằng văn bản, tìm sản phẩm tương tự từ ảnh với CLIP/pgvector, và trả lời dựa trên dữ liệu sản phẩm trong DB. Tuỳ chọn Ollama local có thể viết câu trả lời theo RAG; trợ lý này không gọi Anthropic. Xem `docs/VECTOR_SEARCH.md` để backfill image embeddings và bật Ollama.
+
 ## Chạy bằng Docker Desktop
 
 ```powershell
@@ -31,6 +33,14 @@ Tạo bộ dữ liệu demo để xem funnel, cohort, RFM/KMeans và doanh thu:
 docker compose exec api python -m scripts.generate_events --events 100000 --days 60
 ```
 
+Tạo 500 tài khoản người mua giả lập có phiên truy cập, xem/tìm/giỏ hàng và các mức mua hàng khác nhau để kiểm tra phân khúc:
+
+```powershell
+docker compose exec api python -m scripts.seed_demo_customers --count 500
+```
+
+Lệnh này có thể chạy lặp mà không nhân đôi bản ghi. Tài khoản dùng email thuộc miền dành riêng `.invalid` và không đăng nhập được; đơn hàng, phiên và event đều được đánh dấu `demo_simulated`. Không dùng dữ liệu này như khách hàng thật. `/analytics/segments` đọc trực tiếp orders/events và chạy KMeans mỗi lần được gọi, nên khách đăng ký mới, event mới hoặc đơn đã thanh toán mới sẽ được đưa vào lần tính tiếp theo mà không cần rebuild snapshot phân khúc.
+
 Mở các trang:
 
 - Cửa hàng: http://localhost:8000/shop
@@ -43,7 +53,24 @@ Mở các trang:
 - Tài khoản marketing demo: `marketing / marketing123`
 - Tài khoản người mua demo sau khi nạp dữ liệu: `demo.customer0000@example.test / DemoPass123!`
 
-Từ cửa hàng, khách có thể xem/tìm sản phẩm, thêm/cập nhật/xóa giỏ hàng, đăng ký/đăng nhập, đặt hàng COD và xem lại đơn. Storefront có layout co giãn cho điện thoại/máy tính, danh mục/tìm kiếm, ảnh minh họa nội bộ cho bộ sản phẩm demo. Trang Cửa hàng trong admin cho phép thêm sản phẩm; admin có thể xem khách hàng, cập nhật trạng thái đơn và trạng thái thanh toán.
+Từ cửa hàng, khách có thể xem/tìm sản phẩm, thêm/cập nhật/xóa giỏ hàng, đăng ký/đăng nhập, đặt hàng COD hoặc thanh toán qua VNPay/MoMo sandbox khi cổng tương ứng được cấu hình, theo dõi trạng thái và tự hủy đơn đang chờ xác nhận. Storefront có layout co giãn cho điện thoại/máy tính, danh mục/tìm kiếm và carousel 4 banner giới thiệu sản phẩm. Catalog demo hiện có 197 sản phẩm, mỗi sản phẩm có 4 ảnh trên Cloudinary. Dashboard React tại `http://localhost:8501` có trang Cửa hàng theo RBAC để quản lý metadata sản phẩm/gallery, danh mục cha-con, thương hiệu, banner, coupon và kiểm duyệt review; quản trị viên cũng có thể xử lý đơn/khách hàng. Coupon được kiểm tra và áp dụng lại phía máy chủ ở checkout.
+
+### Lưu ảnh sản phẩm lên Cloudinary
+
+Kiểm tra luồng chữ ký, tạo URL sandbox (mock), callback MoMo, tính lặp an toàn và ghi đúng một purchase event mà không gọi cổng MoMo thật:
+
+```powershell
+docker compose exec api python -m scripts.check_momo
+```
+
+Các biến sandbox và yêu cầu callback công khai được mô tả tại [docs/PAYMENTS.md](docs/PAYMENTS.md). Không đưa access key/secret vào chat hoặc commit file `.env`.
+
+1. Tạo tài khoản Cloudinary, mở **Settings → Access Keys** và điền `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` vào file `.env` (không commit file này).
+2. Khởi động lại API: `docker compose up -d --build api`.
+3. Trong Admin → Cửa hàng → Sản phẩm, mở **Sửa**, chọn ảnh JPEG/PNG/WebP/AVIF (tối đa 8 MB mỗi ảnh). Nên tải ít nhất 4 ảnh khác nhau. Tài khoản cần quyền `catalog:manage`.
+4. Trang quản trị hiển thị số sản phẩm đã đủ 4 ảnh. Sản phẩm mới chỉ được bật bán khi có tối thiểu 4 URL ảnh khác nhau; sản phẩm mẫu đã tồn tại được giữ nguyên và hiện cảnh báo nếu thiếu ảnh.
+
+Catalog snapshot chỉ chứa metadata demo; gallery hiện được đồng bộ riêng lên Cloudinary từ các ảnh sản phẩm tìm theo tên mặt hàng để trình diễn nội bộ. Khi chuyển cửa hàng sang public hoặc dùng cho hoạt động thương mại, cần rà soát quyền sử dụng ảnh và thay ảnh nếu cần. Xem thêm [nguồn dữ liệu](docs/DATA_SOURCES.md).
 
 ## Phân chia công nghệ
 
@@ -51,8 +78,23 @@ Từ cửa hàng, khách có thể xem/tìm sản phẩm, thêm/cập nhật/xó
 - **PostgreSQL:** nguồn dữ liệu giao dịch và analytics chính. TimescaleDB/ClickHouse không được bật vì đề cho phép tùy chọn, chưa cần tách kho phân tích ở quy mô demo.
 - **Dash + Plotly:** dashboard analytics riêng ở cổng `8051`, hiển thị KPI, chuỗi hoạt động, funnel, cohort retention và phân khúc. Đăng nhập HTTP Basic qua `DASH_USERNAME`/`DASH_PASSWORD`.
 - **React:** giao diện vận hành admin (đăng nhập, role/permission, catalog, orders), không thay dashboard Plotly.
-- **Claude:** sinh insight/brief khi `ANTHROPIC_API_KEY` được cấu hình; rule-based fallback cho phép chạy demo không cần API key.
+- **Pydantic, SQLAlchemy, pandas, NumPy, scikit-learn:** validate request, truy vấn DB, tổng hợp dữ liệu và phân cụm KMeans.
+- **AI/RAG:** tìm sản phẩm dựa trên catalog PostgreSQL và embedding local; Ollama tùy chọn sinh câu trả lời, insight và brief từ dữ liệu đã truy xuất. Không gọi API AI bên ngoài; nếu Ollama chưa chạy, phần phân tích vẫn có rule-based fallback.
 - **Jinja2:** render trang cửa hàng và tài khoản người mua từ FastAPI.
+- **Cloudinary:** lưu và phân phối gallery ảnh sản phẩm; local image metadata nằm trong PostgreSQL.
+
+### Bật sinh ngôn ngữ bằng RAG nội bộ (tuỳ chọn)
+
+Mặc định hệ thống vẫn chạy tìm kiếm/đối chiếu dữ liệu trong PostgreSQL và tạo insight theo luật. Để bật model local cho diễn đạt câu trả lời catalog và insight, đặt `OLLAMA_BASE_URL=http://ollama:11434` trong `.env`, rồi chạy:
+
+```powershell
+docker compose --profile local-ai up -d ollama
+docker compose exec ollama ollama pull qwen2.5:3b
+docker compose up -d api analytics-dashboard
+docker compose exec api python -m scripts.check_ai_rag
+```
+
+Lần đầu cần tải model vào volume Ollama; sau đó suy luận chạy trong container local. Câu hỏi chỉ được ghép với sản phẩm/số liệu đã truy xuất từ PostgreSQL. Nếu Ollama chưa bật, ứng dụng dùng nội dung DB và fallback theo luật, không gọi API AI ngoài.
 
 ## Mô hình dữ liệu
 
@@ -70,7 +112,7 @@ Các event được chấp nhận gồm `page_view`, `view_category`, `view_prod
 - **Phân khúc:** RFM của khách đăng ký theo lần mua gần nhất, số đơn không bị hủy và doanh thu đã thanh toán; KMeans tạo cụm, tên cụm dựa theo thứ tự hồ sơ trung bình.
 - **Hành trình:** các event liên tiếp trong cùng phiên.
 - **Cảnh báo:** so sánh ngày gần nhất với tối đa 14 ngày trước cho khách hoạt động, xem sản phẩm, thêm giỏ và đặt hàng; mặc định cần z-score ≤ -2 và mức giảm ≥ 30%.
-- **AI/brief A/B:** chạy rule-based nếu chưa cấu hình LLM; có thể dùng `ANTHROPIC_API_KEY` ở backend.
+- **AI/brief A/B:** truy xuất aggregate funnel, retention, search, segment và alert trực tiếp từ PostgreSQL; Ollama local diễn đạt insight/brief từ ngữ cảnh đó. Không cần khóa API AI bên ngoài; rule-based fallback dùng được khi Ollama tắt.
 
 Mô phỏng cảnh báo engagement mà không xóa event thật:
 
@@ -99,5 +141,7 @@ Backend kiểm tra quyền theo từng endpoint. `orders:view` và `customers:vi
 Trong prototype, cửa hàng hỗ trợ COD; chưa kết nối cổng thanh toán điện tử, giao vận, email hoặc khôi phục mật khẩu. `payment_status` được admin cập nhật thủ công. Trước khi triển khai công khai, cần tích hợp webhook thanh toán đã xác minh, HTTPS, rate limiting/anti-bot, CSRF token cho form, email verification, chính sách lưu/xóa dữ liệu khách hàng, backup và quản lý secrets. Đổi `JWT_SECRET`, `WRITE_KEY` và mật khẩu demo; không mở PostgreSQL ra Internet.
 
 Compose chỉ chạy các container và ánh xạ cổng ở máy local; dự án chưa được phát hành lên một hosting công khai nên hiện chưa có URL Internet. Để deploy cần chọn máy chủ/container hosting, cấu hình domain + HTTPS, secrets production, DB riêng và chính sách backup; không dùng mật khẩu demo trên môi trường công khai.
+
+Đã bổ sung bộ cấu hình chuẩn bị production tại `docker-compose.prod.yml` và hướng dẫn VPS ở [`docs/DEPLOY.md`](docs/DEPLOY.md). Cần copy `.env.prod.example` thành `.env.prod`, thay toàn bộ giá trị placeholder bằng secret/domain thật rồi mới chạy profile này. Chưa có VPS/domain thật nên cấu hình HTTPS và vận hành Internet chưa được nghiệm thu.
 
 Không xóa Docker volume `pgdata` khi đang cần giữ dữ liệu. Migration mới bổ sung schema thương mại, không tự xóa các bảng học tập cũ.

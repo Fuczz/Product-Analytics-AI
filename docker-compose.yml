@@ -1,6 +1,7 @@
 services:
   db:
-    image: postgres:16
+    # pgvector image is PostgreSQL 16 compatible and reuses the existing pgdata volume.
+    image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: analytics
       POSTGRES_PASSWORD: analytics
@@ -21,12 +22,38 @@ services:
       DATABASE_URL: postgresql://analytics:analytics@db:5432/analytics
       JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me}
       WRITE_KEY: ${WRITE_KEY:-demo-write-key}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      LLM_MODEL: ${LLM_MODEL:-claude-sonnet-5-5}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
+      VNPAY_TMN_CODE: ${VNPAY_TMN_CODE:-}
+      VNPAY_HASH_SECRET: ${VNPAY_HASH_SECRET:-}
+      VNPAY_PAYMENT_URL: ${VNPAY_PAYMENT_URL:-https://sandbox.vnpayment.vn/paymentv2/vpcpay.html}
+      VNPAY_RETURN_URL: ${VNPAY_RETURN_URL:-}
+      MOMO_PARTNER_CODE: ${MOMO_PARTNER_CODE:-}
+      MOMO_ACCESS_KEY: ${MOMO_ACCESS_KEY:-}
+      MOMO_SECRET_KEY: ${MOMO_SECRET_KEY:-}
+      MOMO_API_URL: ${MOMO_API_URL:-https://test-payment.momo.vn/v2/gateway/api/create}
+      MOMO_REDIRECT_URL: ${MOMO_REDIRECT_URL:-}
+      MOMO_IPN_URL: ${MOMO_IPN_URL:-}
       CATALOG_USD_TO_VND: ${CATALOG_USD_TO_VND:-25000}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-local}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2}
+      EMBEDDING_DIM: ${EMBEDDING_DIM:-384}
+      EMBEDDING_CACHE_DIR: /root/.cache/fastembed
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-}
+      CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-}
+      CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-}
+    volumes:
+      - embedding_cache:/root/.cache/fastembed
     depends_on:
       db: { condition: service_healthy }
     ports: ["8000:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2).read()"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 120s
 
   dashboard:
     build:
@@ -49,5 +76,34 @@ services:
       db: { condition: service_healthy }
     ports: ["8051:8050"]
 
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["local-ai"]
+    volumes:
+      - ollama_data:/root/.ollama
+    expose: ["11434"]
+    restart: unless-stopped
+
+  # Temporary, buyer-store-only public preview. The gateway intentionally
+  # blocks admin/API/database routes before Cloudflare Quick Tunnel sees them.
+  public-preview-gateway:
+    image: nginx:1.27-alpine
+    profiles: ["public-preview"]
+    volumes:
+      - ./deploy/public-preview.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      api: { condition: service_healthy }
+    expose: ["8080"]
+    restart: unless-stopped
+
+  cloudflared-preview:
+    image: cloudflare/cloudflared:latest
+    profiles: ["public-preview"]
+    command: ["tunnel", "--no-autoupdate", "--url", "http://public-preview-gateway:8080"]
+    depends_on: [public-preview-gateway]
+    restart: unless-stopped
+
 volumes:
   pgdata:
+  embedding_cache:
+  ollama_data:

@@ -1,4 +1,40 @@
-{% extends "base.html" %}{% from "components/ui.html" import breadcrumb, product_image, price %}{% block title %}{{ product.name }} · Mộc Market{% endblock %}{% block content %}
+{% extends "base.html" %}
+{% from "components/ui.html" import breadcrumb, price, rating_stars, badge, empty_state, flash_message, product_card %}
+{% block title %}{{ product.name }} · Mộc Market{% endblock %}
+{% block meta_description %}{{ product.short_description or product.description|striptags|truncate(155) }}{% endblock %}
+{% block content %}
 {{ breadcrumb([{'label':'Cửa hàng','url':'/shop'},{'label':product.category or 'Sản phẩm','url':'/shop?category=' ~ (product.category_slug|default(''))},{'label':product.name}]) }}
-<section class="panel product-detail"><div class="product-image product-detail-image">{{ product_image(product, true) }}</div><div><span class="eyebrow">{{ product.category or 'Mộc tuyển chọn' }}</span><h1>{{ product.name }}</h1>{{ price(product.price, 'price product-detail-price') }}<p class="product-description">{{ product.description }}</p><p class="muted">{% if product.stock>0 %}✓ Còn hàng · {{ product.stock }} sản phẩm{% else %}Tạm hết hàng{% endif %}</p>{% if product.stock>0 %}<form method="post" action="/shop/cart/add/{{ product.product_id }}" class="row-actions product-add-form"><label class="visually-hidden" for="product-quantity">Số lượng</label><input id="product-quantity" class="input quantity" type="number" name="quantity" value="1" min="1" max="{{ product.stock }}"><button class="button">Thêm vào giỏ hàng　+</button></form>{% endif %}<div class="feature product-return"><span class="feature-icon" aria-hidden="true">↺</span><div><strong>Đổi trả trong 7 ngày</strong><span>Liên hệ hỗ trợ nếu sản phẩm có vấn đề.</span></div></div></div></section>
+{{ flash_message(notice) }}
+<section class="panel product-detail">
+  <div class="product-gallery" data-product-gallery>
+    <div class="product-gallery-main">
+      <img src="{{ product.images[0].url if product.images else '/static/products/cong-nghe.svg' }}" alt="{{ product.images[0].alt if product.images else product.name }}" width="900" height="700" fetchpriority="high" data-gallery-main>
+      {% if product.is_featured %}<span class="product-gallery-badge">Mộc đề xuất</span>{% endif %}
+    </div>
+    {% if product.images|length > 1 %}<div class="product-gallery-thumbs" aria-label="Ảnh sản phẩm">{% for image in product.images %}<button class="product-gallery-thumb" type="button" data-gallery-image="{{ image.url }}" data-gallery-alt="{{ image.alt or product.name }}" aria-label="Xem ảnh {{ loop.index }}" {% if loop.first %}aria-current="true"{% endif %}><img src="{{ image.url }}" alt="" width="96" height="80" loading="lazy"></button>{% endfor %}</div>{% endif %}
+  </div>
+  <div class="product-detail-copy">
+    <div class="product-meta-line">{% if product.brand %}<span>{{ product.brand }}</span>{% endif %}{% if product.category %}<span>{{ product.category }}</span>{% endif %}</div>
+    <h1>{{ product.name }}</h1>
+    {% if product.rating_count %}<div class="product-rating-line">{{ rating_stars(product.rating_avg, product.rating_count) }}<a href="#product-reviews">Xem đánh giá</a><span>· Đã bán {{ product.sold_count }}</span></div>{% else %}<p class="muted">Sản phẩm mới · Chưa có đánh giá</p>{% endif %}
+    {% if product.short_description %}<p class="product-short-description">{{ product.short_description }}</p>{% endif %}
+    <div class="product-price-block">{{ price(product.price, 'price product-detail-price') }}{% if product.original_price and product.original_price > product.price %}{% set discount = ((product.original_price - product.price) / product.original_price * 100)|round(0, 'floor')|int %}<del>{{ '{:,.0f}'.format(product.original_price|float).replace(',', '.') }} ₫</del>{{ badge('−' ~ discount ~ '%', 'danger') }}{% endif %}</div>
+    <p class="product-stock-line">{% if product.stock>0 %}<span class="stock-dot"></span>Còn hàng · {{ product.stock }} sản phẩm{% else %}Tạm hết hàng{% endif %}</p>
+    {% if product.tags %}<ul class="product-tags" aria-label="Đặc điểm">{% for tag in product.tags[:5] %}<li>{{ tag }}</li>{% endfor %}</ul>{% endif %}
+    {% if product.stock>0 %}<form method="post" action="/shop/cart/add/{{ product.product_id }}" class="row-actions product-add-form"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label class="visually-hidden" for="product-quantity">Số lượng</label><input id="product-quantity" class="input quantity" type="number" name="quantity" value="1" min="1" max="{{ [product.stock, 99]|min }}"><button class="button">Thêm vào giỏ hàng <span aria-hidden="true">＋</span></button></form>{% endif %}
+    <div class="product-trust-row"><div><strong>Giao hàng toàn quốc</strong><span>Phí vận chuyển hiển thị khi đặt hàng</span></div><div><strong>Đổi trả trong 7 ngày</strong><span>Liên hệ hỗ trợ nếu sản phẩm có vấn đề</span></div></div>
+  </div>
+</section>
+
+<section class="product-information">
+  <div class="panel product-description-panel"><span class="eyebrow">Thông tin sản phẩm</span><h2>Mô tả chi tiết</h2><div class="product-description">{{ product.description or product.short_description or 'Thông tin sản phẩm đang được cập nhật.' }}</div></div>
+  {% if product.spec_rows %}<div class="panel product-spec-panel"><span class="eyebrow">Chi tiết</span><h2>Thông số sản phẩm</h2><dl>{% for spec in product.spec_rows %}<div><dt>{{ spec.label }}</dt><dd>{{ spec.value }}</dd></div>{% endfor %}</dl></div>{% endif %}
+</section>
+
+{% if related_products %}<section class="related-products"><div class="section-heading"><div><span class="eyebrow">Gợi ý dành cho bạn</span><h2>Sản phẩm tương tự</h2><p>Cùng danh mục hoặc gần với sản phẩm bạn đang xem.</p></div></div><div class="grid">{% for p in related_products %}{{ product_card(p, csrf_token) }}{% endfor %}</div></section>{% endif %}
+
+<section class="product-reviews" id="product-reviews">
+  <div class="section-heading"><div><span class="eyebrow">Khách hàng chia sẻ</span><h2>Đánh giá sản phẩm</h2>{% if product.rating_count %}<p>{{ rating_stars(product.rating_avg, product.rating_count) }}</p>{% else %}<p>Chưa có đánh giá cho sản phẩm này.</p>{% endif %}</div></div>
+  {% if reviews %}<div class="review-list">{% for review in reviews %}<article class="panel review-card"><div class="review-card-head"><strong>Khách hàng Mộc</strong><time datetime="{{ review.created_at.isoformat() }}">{{ review.created_at.strftime('%d/%m/%Y') }}</time></div><div class="review-stars" aria-label="{{ review.rating }} trên 5">{% for n in range(1, 6) %}{{ '★' if review.rating >= n else '☆' }}{% endfor %}</div>{% if review.title %}<h3>{{ review.title }}</h3>{% endif %}<p>{{ review.body }}</p></article>{% endfor %}</div>{% else %}{{ empty_state('Chưa có đánh giá', 'Trải nghiệm mua hàng của bạn có thể là đánh giá đầu tiên.', None, None) }}{% endif %}
+</section>
 {% endblock %}

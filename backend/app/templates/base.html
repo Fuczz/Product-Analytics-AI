@@ -8,9 +8,9 @@
   <title>{% block title %}Mộc Market{% endblock %}</title>
   <link rel="stylesheet" href="/static/css/tokens.css?v=1">
   <link rel="stylesheet" href="/static/css/base.css?v=1">
-  <link rel="stylesheet" href="/static/css/components.css?v=1">
+  <link rel="stylesheet" href="/static/css/components.css?v=4">
   <link rel="stylesheet" href="/static/css/layout.css?v=1">
-  <script src="/static/js/storefront.js?v=1" defer></script>
+  <script src="/static/js/storefront.js?v=4" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">Bỏ qua điều hướng, đến nội dung chính</a>
@@ -44,7 +44,7 @@
         {% if customer_id %}
           <details class="account-menu">
             <summary class="header-action"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c.5-3.4 3.2-5.5 7-5.5s6.5 2.1 7 5.5"/></svg><span>Tài khoản</span></summary>
-            <div class="account-popover"><a href="/shop/orders">Đơn hàng của tôi</a><form method="post" action="/shop/logout"><button type="submit">Đăng xuất</button></form></div>
+            <div class="account-popover"><a href="/shop/orders">Đơn hàng của tôi</a><form method="post" action="/shop/logout"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">Đăng xuất</button></form></div>
           </details>
         {% else %}
           <a class="header-action account-action" href="/shop/login"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c.5-3.4 3.2-5.5 7-5.5s6.5 2.1 7 5.5"/></svg><span>Đăng nhập</span></a>
@@ -91,6 +91,27 @@
     </div>
     <div class="footer-bottom"><span>© 2026 Mộc Market</span><span>Sản phẩm chọn lọc, trải nghiệm an tâm.</span></div>
   </footer>
+
+  <button class="assistant-launch" type="button" data-assistant-open aria-controls="shop-assistant-panel" aria-expanded="false">
+    <span aria-hidden="true">✦</span><span>Hỏi Mộc</span>
+  </button>
+  <aside class="assistant-panel" id="shop-assistant-panel" role="dialog" aria-labelledby="assistant-title" hidden>
+    <header class="assistant-header"><div><span class="eyebrow">Tìm trong cửa hàng</span><h2 id="assistant-title">Trợ lý sản phẩm</h2></div>
+      <button class="assistant-close" type="button" data-assistant-close aria-label="Đóng trợ lý">×</button></header>
+    <p class="assistant-intro">Hỏi về sản phẩm hoặc gửi ảnh để tìm món tương tự. Kết quả lấy từ catalog của cửa hàng.</p>
+    <div class="assistant-log" data-assistant-log role="log" aria-label="Cuộc trò chuyện với trợ lý" aria-live="polite" aria-relevant="additions">
+      <p class="assistant-message assistant-message--bot">Chào bạn! Bạn đang tìm món đồ nào? Có thể hỏi bằng chữ hoặc tìm bằng ảnh.</p>
+    </div>
+    <form class="assistant-form" data-assistant-form enctype="multipart/form-data">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label class="visually-hidden" for="assistant-question">Mô tả sản phẩm bạn cần</label>
+      <textarea id="assistant-question" name="question" rows="2" maxlength="400" placeholder="Ví dụ: bình giữ nhiệt dưới 300.000 ₫"></textarea>
+      <div class="assistant-form-actions"><label class="assistant-image-button" for="assistant-image">Ảnh<input id="assistant-image" type="file" name="image" accept="image/jpeg,image/png,image/webp" aria-label="Chọn ảnh để tìm sản phẩm tương tự"></label>
+        <span class="assistant-file-name" data-assistant-file aria-live="polite"></span>
+        <button class="button assistant-send" type="submit">Tìm sản phẩm</button></div>
+      <p class="assistant-status" data-assistant-status aria-live="polite"></p>
+    </form>
+  </aside>
 
   <nav class="mobile-bottom-nav" aria-label="Điều hướng nhanh">
     <a href="/shop" {% if request.url.path == '/shop' %}aria-current="page"{% endif %}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7v10h-6v-6H9v6H3z"/></svg><span>Trang chủ</span></a>
