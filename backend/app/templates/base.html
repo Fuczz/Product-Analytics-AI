@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/static/css/tokens.css?v=1">
   <link rel="stylesheet" href="/static/css/base.css?v=1">
   <link rel="stylesheet" href="/static/css/components.css?v=4">
-  <link rel="stylesheet" href="/static/css/layout.css?v=1">
+  <link rel="stylesheet" href="/static/css/layout.css?v=2">
   <script src="/static/js/storefront.js?v=4" defer></script>
 </head>
 <body>
@@ -37,6 +37,7 @@
         </button>
       </form>
       <div class="header-actions">
+        {% if admin_portal_url %}<a class="header-action staff-portal-action" href="{{ admin_portal_url }}" aria-label="Đến cổng quản trị"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v15M2 20h20M8 8h2m4 0h2M8 12h2m4 0h2M10 20v-4h4v4"/></svg><span>Quản trị</span></a>{% endif %}
         <a class="header-action order-action" href="{% if customer_id %}/shop/orders{% else %}/shop/login?next=/shop/orders{% endif %}">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5"/></svg>
           <span>Đơn hàng</span>
@@ -96,19 +97,19 @@
     <span aria-hidden="true">✦</span><span>Hỏi Mộc</span>
   </button>
   <aside class="assistant-panel" id="shop-assistant-panel" role="dialog" aria-labelledby="assistant-title" hidden>
-    <header class="assistant-header"><div><span class="eyebrow">Tìm trong cửa hàng</span><h2 id="assistant-title">Trợ lý sản phẩm</h2></div>
+    <header class="assistant-header"><div><span class="eyebrow">NHÂN VIÊN TƯ VẤN · MỘC MARKET</span><h2 id="assistant-title">Mình có thể giúp gì?</h2></div>
       <button class="assistant-close" type="button" data-assistant-close aria-label="Đóng trợ lý">×</button></header>
-    <p class="assistant-intro">Hỏi về sản phẩm hoặc gửi ảnh để tìm món tương tự. Kết quả lấy từ catalog của cửa hàng.</p>
+    <p class="assistant-intro">Cứ trò chuyện tự nhiên: cho mình biết nhu cầu, ngân sách hoặc hỏi để so sánh. Bạn cũng có thể gửi ảnh tìm món tương tự.</p>
     <div class="assistant-log" data-assistant-log role="log" aria-label="Cuộc trò chuyện với trợ lý" aria-live="polite" aria-relevant="additions">
-      <p class="assistant-message assistant-message--bot">Chào bạn! Bạn đang tìm món đồ nào? Có thể hỏi bằng chữ hoặc tìm bằng ảnh.</p>
+      <p class="assistant-message assistant-message--bot">Chào bạn 😊 Bạn đang tìm món gì, dùng trong dịp nào và muốn chi khoảng bao nhiêu? Mình sẽ giúp lọc lựa chọn phù hợp.</p>
     </div>
     <form class="assistant-form" data-assistant-form enctype="multipart/form-data">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <label class="visually-hidden" for="assistant-question">Mô tả sản phẩm bạn cần</label>
-      <textarea id="assistant-question" name="question" rows="2" maxlength="400" placeholder="Ví dụ: bình giữ nhiệt dưới 300.000 ₫"></textarea>
+      <textarea id="assistant-question" name="question" rows="2" maxlength="400" placeholder="Ví dụ: Mình cần bình giữ nhiệt đi làm, dưới 300.000 ₫"></textarea>
       <div class="assistant-form-actions"><label class="assistant-image-button" for="assistant-image">Ảnh<input id="assistant-image" type="file" name="image" accept="image/jpeg,image/png,image/webp" aria-label="Chọn ảnh để tìm sản phẩm tương tự"></label>
         <span class="assistant-file-name" data-assistant-file aria-live="polite"></span>
-        <button class="button assistant-send" type="submit">Tìm sản phẩm</button></div>
+        <button class="button assistant-send" type="submit">Gửi</button></div>
       <p class="assistant-status" data-assistant-status aria-live="polite"></p>
     </form>
   </aside>

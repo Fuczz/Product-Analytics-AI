@@ -2,7 +2,7 @@ const BASE = import.meta.env.VITE_API_URL ?? 'http://localhost:8000';
 export type Role = 'admin' | 'product' | 'marketing';
 export type Me = { username: string; role: string; permissions: string[]; scope: { type: string } };
 export type Overview = { totals: { events: number; active_users: number; sessions: number; orders:number; revenue:number }; daily: { day: string; dau: number; events: number; product_views:number; add_to_cart:number; purchases:number }[] };
-export type FunnelStep = { step: string; label: string; sessions:number; users: number; conv_from_prev: number; conv_from_start: number };
+export type FunnelStep = { step: string; label: string; sessions:number; users: number; conv_from_prev: number; conv_from_start: number; conv_ci95_from_prev:[number,number]|null; conv_ci95_from_start:[number,number]|null; sample_reliability:'low'|'descriptive'; median_minutes_from_prev:number|null };
 export type Retention = { cohorts: string[]; weeks: number[]; matrix: (number | null)[][]; sizes: number[] };
 export type Segment = { segment: string; customers:number; users: number; pct: number; avg_recency_days: number; avg_orders:number; avg_revenue:number; avg_sessions: number; avg_learning_actions: number };
 export type Alert = { created_at: string; metric: string; day: string; value: number; baseline: number; zscore: number; message: string };
@@ -15,7 +15,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   if (token()) headers.set('Authorization', `Bearer ${token()}`);
   if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   let response: Response;
-  try { response = await fetch(`${BASE}${path}`, { ...init, headers }); }
+  try { response = await fetch(`${BASE}${path}`, { ...init, headers, credentials: 'include' }); }
   catch { throw new Error('Không thể kết nối API. Hãy kiểm tra backend và thử lại.'); }
   if (response.status === 401) { window.dispatchEvent(new Event('auth:expired')); throw new Error('Phiên đăng nhập đã hết hạn.'); }
   if (response.status === 403) throw new Error('Bạn không có quyền truy cập chức năng này.');

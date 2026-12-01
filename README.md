@@ -2,7 +2,7 @@
 
 Website bán hàng mẫu và hệ thống phân tích hành vi thương mại điện tử. FastAPI phục vụ REST API, tracking và cửa hàng server-rendered bằng Jinja2; PostgreSQL lưu dữ liệu giao dịch và sự kiện; Dash + Plotly hiển thị phân tích hành vi; React admin phục vụ quản lý tài khoản, phân quyền, sản phẩm và đơn hàng. Mỗi phần có một vai trò riêng, không dùng React thay cho dashboard phân tích trong yêu cầu.
 
-Storefront có trợ lý catalog: tìm bằng văn bản, tìm sản phẩm tương tự từ ảnh với CLIP/pgvector, và trả lời dựa trên dữ liệu sản phẩm trong DB. Tuỳ chọn Ollama local có thể viết câu trả lời theo RAG; trợ lý này không gọi Anthropic. Xem `docs/VECTOR_SEARCH.md` để backfill image embeddings và bật Ollama.
+Storefront có trợ lý catalog: tìm bằng văn bản, tìm sản phẩm tương tự từ ảnh, và kết hợp cả chữ lẫn ảnh qua CLIP/pgvector. Kết quả văn bản catalog và CLIP được hợp nhất theo thứ hạng; Ollama local tùy chọn diễn đạt câu trả lời dựa trên catalog đã truy xuất. Nếu Ollama tắt, chatbox trả câu mẫu gắn với dữ liệu tìm được, không gọi API AI bên ngoài. Xem `docs/VECTOR_SEARCH.md` để backfill image embeddings và cấu hình Ollama.
 
 ## Chạy bằng Docker Desktop
 
@@ -39,7 +39,7 @@ Tạo 500 tài khoản người mua giả lập có phiên truy cập, xem/tìm/
 docker compose exec api python -m scripts.seed_demo_customers --count 500
 ```
 
-Lệnh này có thể chạy lặp mà không nhân đôi bản ghi. Tài khoản dùng email thuộc miền dành riêng `.invalid` và không đăng nhập được; đơn hàng, phiên và event đều được đánh dấu `demo_simulated`. Không dùng dữ liệu này như khách hàng thật. `/analytics/segments` đọc trực tiếp orders/events và chạy KMeans mỗi lần được gọi, nên khách đăng ký mới, event mới hoặc đơn đã thanh toán mới sẽ được đưa vào lần tính tiếp theo mà không cần rebuild snapshot phân khúc.
+Lệnh này có thể chạy lặp mà không nhân đôi bản ghi. Tài khoản dùng email thuộc miền dành riêng `.invalid` và không đăng nhập được; đơn hàng, phiên và event đều được đánh dấu `demo_simulated`. Không dùng dữ liệu này như khách hàng thật. Các chế độ RFM/vòng đời đọc orders/events và tính lại khi được gọi; phân khúc sở thích rebuild embedding snapshot từ hành vi đã ghi nhận. Khách mới, event mới hoặc đơn mới sẽ được đưa vào phân tích theo cơ chế tương ứng.
 
 Mở các trang:
 
@@ -48,12 +48,14 @@ Mở các trang:
 - Product Analytics (Dash + Plotly): http://localhost:8051
 - Tài liệu API FastAPI: http://localhost:8000/docs
 - Đăng nhập Dash demo: `admin / dashboard123` (đổi `DASH_PASSWORD` trước khi mở ra Internet)
-- Tài khoản admin demo: `admin / admin123`
+- Tài khoản admin demo: `admin@moc.com / admin@123`
 - Tài khoản product demo: `product / product123`
 - Tài khoản marketing demo: `marketing / marketing123`
 - Tài khoản người mua demo sau khi nạp dữ liệu: `demo.customer0000@example.test / DemoPass123!`
 
-Từ cửa hàng, khách có thể xem/tìm sản phẩm, thêm/cập nhật/xóa giỏ hàng, đăng ký/đăng nhập, đặt hàng COD hoặc thanh toán qua VNPay/MoMo sandbox khi cổng tương ứng được cấu hình, theo dõi trạng thái và tự hủy đơn đang chờ xác nhận. Storefront có layout co giãn cho điện thoại/máy tính, danh mục/tìm kiếm và carousel 4 banner giới thiệu sản phẩm. Catalog demo hiện có 197 sản phẩm, mỗi sản phẩm có 4 ảnh trên Cloudinary. Dashboard React tại `http://localhost:8501` có trang Cửa hàng theo RBAC để quản lý metadata sản phẩm/gallery, danh mục cha-con, thương hiệu, banner, coupon và kiểm duyệt review; quản trị viên cũng có thể xử lý đơn/khách hàng. Coupon được kiểm tra và áp dụng lại phía máy chủ ở checkout.
+Người mua đăng nhập ở `/shop/login` bằng email. Nhân viên dùng `admin@moc.com` tại cùng form hoặc cổng admin; cookie staff HttpOnly cho phép chuyển site không cần đăng nhập lại. Với Quick Tunnel preview, cửa hàng nằm tại `/shop`, admin tại `/login`, API qua `/api`; cả hai site dùng cùng origin để phiên đăng nhập hoạt động. Local admin là `http://localhost:8501/login`. Quick Tunnel URL tạm thời; production dùng HTTPS và thông tin bootstrap riêng, không dùng mật khẩu demo. Menu ẩn theo quyền và API kiểm tra permission phía máy chủ.
+
+Từ cửa hàng, khách có thể xem/tìm sản phẩm, thêm/cập nhật/xóa giỏ hàng, đăng ký/đăng nhập, đặt hàng COD hoặc thanh toán qua VNPay/MoMo sandbox khi cổng tương ứng được cấu hình, theo dõi trạng thái và tự hủy đơn đang chờ xác nhận. Storefront có layout co giãn cho điện thoại/máy tính, danh mục/tìm kiếm và carousel 4 banner giới thiệu sản phẩm. Chatbox hỗ trợ chào hỏi, hỏi nhu cầu, gợi ý/so sánh từ catalog và giữ vài lượt trò chuyện trong tab hiện tại; Ollama local có thể bổ sung RAG, còn fallback catalog vẫn hoạt động khi model tắt. Catalog demo hiện có 197 sản phẩm, mỗi sản phẩm có 4 ảnh trên Cloudinary. Dashboard React tại `http://localhost:8501` có trang Cửa hàng theo RBAC để quản lý metadata sản phẩm/gallery, danh mục cha-con, thương hiệu, banner, coupon và kiểm duyệt review; quản trị viên cũng có thể xử lý đơn/khách hàng. Coupon được kiểm tra và áp dụng lại phía máy chủ ở checkout.
 
 ### Lưu ảnh sản phẩm lên Cloudinary
 
@@ -78,7 +80,7 @@ Catalog snapshot chỉ chứa metadata demo; gallery hiện được đồng b�
 - **PostgreSQL:** nguồn dữ liệu giao dịch và analytics chính. TimescaleDB/ClickHouse không được bật vì đề cho phép tùy chọn, chưa cần tách kho phân tích ở quy mô demo.
 - **Dash + Plotly:** dashboard analytics riêng ở cổng `8051`, hiển thị KPI, chuỗi hoạt động, funnel, cohort retention và phân khúc. Đăng nhập HTTP Basic qua `DASH_USERNAME`/`DASH_PASSWORD`.
 - **React:** giao diện vận hành admin (đăng nhập, role/permission, catalog, orders), không thay dashboard Plotly.
-- **Pydantic, SQLAlchemy, pandas, NumPy, scikit-learn:** validate request, truy vấn DB, tổng hợp dữ liệu và phân cụm KMeans.
+- **Pydantic, SQLAlchemy, pandas, NumPy, scikit-learn:** validate request theo hợp đồng event có `schema_version`, truy vấn DB, tổng hợp dữ liệu và phân cụm KMeans.
 - **AI/RAG:** tìm sản phẩm dựa trên catalog PostgreSQL và embedding local; Ollama tùy chọn sinh câu trả lời, insight và brief từ dữ liệu đã truy xuất. Không gọi API AI bên ngoài; nếu Ollama chưa chạy, phần phân tích vẫn có rule-based fallback.
 - **Jinja2:** render trang cửa hàng và tài khoản người mua từ FastAPI.
 - **Cloudinary:** lưu và phân phối gallery ảnh sản phẩm; local image metadata nằm trong PostgreSQL.
@@ -102,16 +104,19 @@ Lần đầu cần tải model vào volume Ollama; sau đó suy luận chạy tr
 - `analytics`: identities, sessions, events, alerts.
 - `public`: tài khoản nhân viên, role, permission, audit log và settings của admin.
 
-Các event được chấp nhận gồm `page_view`, `view_category`, `view_product`, `search`, `sign_up`, `login`, `add_to_cart`, `remove_from_cart`, `begin_checkout`, `purchase`, `refund`. Trang cửa hàng ghi event trực tiếp phía server. API `/track` và `/track/batch` yêu cầu `X-Write-Key`; không nhúng write key thật vào JavaScript chạy ở trình duyệt.
+Các event được chấp nhận gồm `page_view`, `view_category`, `view_product`, `search`, `sign_up`, `login`, `add_to_cart`, `remove_from_cart`, `begin_checkout`, `purchase`, `refund`, `assistant_message`. Mỗi event có `schema_version` (mặc định v1) và `received_at` do server ghi. Event xem/thêm/xóa sản phẩm, tìm kiếm và mua hàng phải có thuộc tính định danh tương ứng; hệ thống có tab **Chất lượng tracking** để rà purchase không khớp order và thuộc tính còn thiếu. Trang cửa hàng ghi event trực tiếp phía server. API `/track` và `/track/batch` yêu cầu `X-Write-Key`; không nhúng write key thật vào JavaScript chạy ở trình duyệt.
 
 ## Analytics
 
 - **Tổng quan:** khách hoạt động, phiên, event, đơn và doanh thu thanh toán thành công.
-- **Funnel:** `page_view → view_product → add_to_cart → begin_checkout → purchase`, tính theo phiên và đảm bảo thứ tự thời gian.
+- **Funnel:** `page_view → view_product → add_to_cart → begin_checkout → purchase`, tính theo phiên, đảm bảo thứ tự thời gian và cho biết trung vị số phút giữa các bước. Bộ sinh dữ liệu demo tạo order/item/payment liên kết bằng cùng `order_id` với purchase event.
 - **Retention:** khách truy cập quay lại theo cohort tuần.
 - **Phân khúc:** RFM của khách đăng ký theo lần mua gần nhất, số đơn không bị hủy và doanh thu đã thanh toán; KMeans tạo cụm, tên cụm dựa theo thứ tự hồ sơ trung bình.
+- **Vòng đời mua sắm:** nhóm luật giải thích được theo đơn đã trả và hoạt động gần đây, có tiêu chí cùng gợi ý hành động; đây là phân loại mô tả, không phải dự đoán churn. Xem [docs/SEGMENTATION.md](docs/SEGMENTATION.md).
+- **Cảnh báo engagement:** so sánh ngày UTC đã hoàn tất với 14 ngày lịch trước đó; ngày hiện tại chưa hoàn tất sẽ không bị coi là sụt giảm. Bộ demo cảnh báo chỉ đọc dữ liệu có tag mô phỏng, ghi cảnh báo tách biệt và cleanup theo đúng session/identity của demo.
+- **Phân khúc sở thích:** vector hành vi mua sắm được giảm trọng số theo thời gian, kết hợp RFM và sở thích danh mục; cần lưu ý độ tương đồng với RFM và chất lượng dữ liệu demo.
 - **Hành trình:** các event liên tiếp trong cùng phiên.
-- **Cảnh báo:** so sánh ngày gần nhất với tối đa 14 ngày trước cho khách hoạt động, xem sản phẩm, thêm giỏ và đặt hàng; mặc định cần z-score ≤ -2 và mức giảm ≥ 30%.
+- **Cảnh báo:** so sánh ngày UTC đã hoàn tất gần nhất với 14 ngày lịch trước cho khách hoạt động, xem sản phẩm, thêm giỏ và đặt hàng; mặc định cần z-score ≤ -2 và mức giảm ≥ 30%.
 - **AI/brief A/B:** truy xuất aggregate funnel, retention, search, segment và alert trực tiếp từ PostgreSQL; Ollama local diễn đạt insight/brief từ ngữ cảnh đó. Không cần khóa API AI bên ngoài; rule-based fallback dùng được khi Ollama tắt.
 
 Mô phỏng cảnh báo engagement mà không xóa event thật:

@@ -16,6 +16,12 @@ BG = "#f7f8f4"
 USERNAME = os.getenv("DASH_USERNAME", "admin")
 PASSWORD = os.getenv("DASH_PASSWORD", "dashboard123")
 DASH_SECRET_KEY = os.getenv("DASH_SECRET_KEY", "dev-only-change-before-deploy")
+ADMIN_PORTAL_URL = os.getenv("ADMIN_PORTAL_URL", "http://localhost:8501")
+DASH_REQUESTS_PATHNAME_PREFIX=os.getenv("DASH_REQUESTS_PATHNAME_PREFIX","/")
+if not DASH_REQUESTS_PATHNAME_PREFIX.startswith("/"):
+    DASH_REQUESTS_PATHNAME_PREFIX="/"+DASH_REQUESTS_PATHNAME_PREFIX
+if not DASH_REQUESTS_PATHNAME_PREFIX.endswith("/"):
+    DASH_REQUESTS_PATHNAME_PREFIX+="/"
 if os.getenv("APP_ENV", "development").lower() == "production" and (
     not os.getenv("DASH_USERNAME") or not os.getenv("DASH_PASSWORD") or len(PASSWORD) < 12
     or not os.getenv("DASH_SECRET_KEY") or len(DASH_SECRET_KEY) < 32
@@ -23,7 +29,9 @@ if os.getenv("APP_ENV", "development").lower() == "production" and (
 ):
     raise RuntimeError("Production Dash requires configured strong username, password, and secret key")
 
-app = Dash(__name__, title="Mộc Analytics", update_title="Đang cập nhật…")
+app = Dash(__name__, title="Mộc Analytics", update_title="Đang cập nhật…",
+            requests_pathname_prefix=DASH_REQUESTS_PATHNAME_PREFIX,
+            routes_pathname_prefix="/")
 app.server.config["suppress_callback_exceptions"] = True
 app.server.secret_key = DASH_SECRET_KEY
 dash_auth.BasicAuth(app, {USERNAME: PASSWORD})
@@ -37,7 +45,7 @@ app.layout = html.Div([
     html.Div([
         html.Div([html.Div("MỘC MARKET", className="brand"),
                   html.Div("PRODUCT ANALYTICS", className="kicker")]),
-        html.A("← Mở trang quản trị", href="http://localhost:8501", className="admin-link"),
+        html.A("← Mở trang quản trị", href=ADMIN_PORTAL_URL, className="admin-link"),
     ], className="topbar"),
     html.Main([
         html.Div([html.Div([html.Div("PHÂN TÍCH THƯƠNG MẠI", className="eyebrow"),
@@ -57,7 +65,9 @@ app.layout = html.Div([
                                 dcc.Graph(id="segments", config=GRAPH_CONFIG)], className="card")], className="charts-row"),
         dcc.Tabs(id="analysis-tabs", value="search", children=[
             dcc.Tab(label="Tìm kiếm", value="search"),
+            dcc.Tab(label="Vòng đời mua sắm", value="behavior"),
             dcc.Tab(label="Phân khúc theo sở thích", value="preferences"),
+            dcc.Tab(label="Chất lượng tracking", value="tracking"),
         ]),
         html.Div(id="analysis-tab-content", style={"marginTop":"14px"}),
         html.Div("Nguồn dữ liệu: PostgreSQL · Cập nhật mỗi lần tải lại trang", className="footnote"),
@@ -148,6 +158,76 @@ def render(days: int):
 @app.callback(Output("analysis-tab-content", "children"), Input("analysis-tabs", "value"), Input("period", "value"))
 def render_analysis_tab(tab: str, days: int):
     try:
+        if tab == "behavior":
+            analytics.capture_behavior_snapshot()
+            groups=analytics.segments(mode="behavior")
+            history=analytics.behavior_segment_history(90)
+            if not groups:
+                return html.Div("Chưa có khách hàng để phân tích hành vi.",className="card")
+            total=sum(group["customers"] for group in groups)
+            fig=go.Figure(go.Bar(x=[g["customers"] for g in groups],y=[g["segment"] for g in groups],
+              orientation="h",marker_color=[GREEN,"#527b5e","#79a866","#d3a95d","#c78955","#8baa76","#aeb8ad","#c5cec4"][:len(groups)],
+              customdata=[[g["pct"],g["description"]] for g in groups],
+              hovertemplate="%{y}<br>%{x} khách (%{customdata[0]:.1%})<br>%{customdata[1]}<extra></extra>"))
+            fig.update_yaxes(autorange="reversed")
+            _layout(fig,max(280,32*len(groups)+70))
+            cards=[]
+            performance={}
+            for cohort in history["cohort_performance"]:
+                performance[cohort["segment_key"]]=cohort
+            for group in groups:
+                evidence=group["evidence"]
+                cohort=performance.get(group["key"])
+                conversion=(f"Snapshot {cohort['snapshot_date']}: chuyển đổi 7 ngày {cohort['conversion_7d']:.1%} "
+                    f"({cohort['converted_customers']}/{cohort['cohort_customers']} khách), doanh thu {cohort['revenue_7d_per_customer']:,.0f} ₫/khách"
+                    if cohort else "Chưa có đủ snapshot cũ 7 ngày để tính chuyển đổi theo cohort.")
+                cards.append(html.Section([
+                  html.H3(group["segment"]),
+                  html.P(f"{group['customers']:,} khách · {group['pct']:.1%}"),
+                  html.P(group["description"]),
+                  html.P(f"Danh mục quan tâm phổ biến: {group['favorite_category']}"),
+                  html.P(f"Trung bình {group['avg_paid_orders']:.2f} đơn đã trả · {group['avg_paid_revenue']:,.0f} ₫ doanh thu/khách"),
+                  html.P(f"Khách đã mua: {group['paid_customer_rate']:.1%} · rủi ro quay lại: {group['avg_churn_risk_score']:.0f}/100 · ý định mua: {group['avg_purchase_intent_score']:.0f}/100"),
+                  html.P(conversion),
+                  html.P(f"30 ngày: {evidence['product_views_30d']:,} lượt xem ({evidence['repeat_product_views_30d']:,} lượt xem lại) · {evidence['searches_30d']:,} lượt tìm · {evidence['assistant_messages_30d']:,} lượt chat tư vấn · {evidence['cart_events_30d']:,} lượt thêm giỏ · {evidence['active_cart_items']:,} sản phẩm trong giỏ ({evidence['abandoned_cart_items']:,} tồn trên 1 giờ) · {evidence['checkout_events_30d']:,} checkout"),
+                  html.P(group["recommended_action"],className="footnote")],className="card"))
+            note=html.Div([html.Strong("Cách đọc: "),
+              f"Mỗi khách thuộc đúng một nhóm. Điểm rủi ro và ý định là quy tắc heuristic 0–100, chưa hiệu chỉnh thành xác suất. Snapshot được ghi một lần/ngày khi mở tab; lịch sử trước ngày bật tính năng không thể tái dựng. Tổng {total:,} tài khoản."],className="card footnote")
+            daily=history["daily"]
+            trend=go.Figure()
+            for key in analytics.BEHAVIOR_SEGMENTS:
+                points=[row for row in daily if row["segment_key"]==key]
+                if points:
+                    trend.add_trace(go.Scatter(x=[str(r["snapshot_date"]) for r in points],y=[r["customers"] for r in points],
+                      mode="lines+markers",name=analytics.BEHAVIOR_SEGMENTS[key][0]))
+            _layout(trend,310)
+            transitions=history["transitions"][-15:]
+            transition_card=html.Section([html.H3("Chuyển nhóm gần đây"),html.Ul([
+              html.Li(f"{row['snapshot_date']}: {analytics.BEHAVIOR_SEGMENTS.get(row['from_segment'],(row['from_segment'],))[0]} → {analytics.BEHAVIOR_SEGMENTS.get(row['to_segment'],(row['to_segment'],))[0]} · {row['customers']} khách")
+              for row in transitions] or [html.Li("Chưa có đủ snapshot các ngày để phát hiện chuyển nhóm.")])],className="card")
+            experiments=analytics.segment_campaign_results()
+            experiment_rows=[]
+            for item in experiments:
+                conversion=(f"{item['control_conversion_7d']:.1%} / {item['treatment_conversion_7d']:.1%}"
+                  if item["control_conversion_7d"] is not None and item["treatment_conversion_7d"] is not None
+                  else "Đang chờ đủ 7 ngày")
+                lift=(f"{item['absolute_lift']:+.1%} · {item['signal_status']}"
+                  if item["absolute_lift"] is not None else item["signal_status"])
+                experiment_rows.append(html.Tr([
+                  html.Td(item["name"]),
+                  html.Td(analytics.BEHAVIOR_SEGMENTS.get(item["segment_key"],(item["segment_key"],))[0]),
+                  html.Td(str(item["control_assigned"])),html.Td(str(item["treatment_assigned"])),
+                  html.Td(f"{item['actually_exposed'] or 0}/{item['treatment_assigned']}"),
+                  html.Td(conversion),html.Td(lift)]))
+            experiment_table=html.Section([
+              html.H3("Đo chuyển đổi chiến dịch theo nhóm (A/B)"),
+              html.P("So sánh treatment đã gán ngẫu nhiên với control; cửa sổ 7 ngày từ lúc bắt đầu thử nghiệm. Lift là mô tả, chưa kèm kiểm định ý nghĩa thống kê."),
+              html.Table([html.Thead(html.Tr([html.Th(label) for label in
+                ("Chiến dịch","Nhóm","Control","Treatment","Đã gửi","Mua 7 ngày C/T","Lift")])),
+                html.Tbody(experiment_rows)])],className="card")
+            return html.Div([html.Section([html.H3("Số khách trong từng nhóm theo snapshot ngày"),dcc.Graph(figure=trend,config=GRAPH_CONFIG)],className="card"),
+              html.Section([html.H3("Nhóm theo vòng đời mua sắm"),dcc.Graph(figure=fig,config=GRAPH_CONFIG)],className="card"),transition_card,experiment_table,
+              html.Div(cards,className="charts-row"),note])
         if tab == "search":
             data=analytics.search_insights(days)
             if not data["total_searches"]:
@@ -160,7 +240,7 @@ def render_analysis_tab(tab: str, days: int):
             _layout(query_fig, max(270, 30*len(queries)+80))
             modes=data["by_mode"]
             mode_fig=go.Figure()
-            for metric,label,color in (("click_rate","Tìm → xem","#79a866"),("purchase_rate","Tìm → mua",GREEN)):
+            for metric,label,color in (("click_rate","Tìm → xem","#79a866"),("add_to_cart_rate","Tìm → thêm giỏ","#d3a95d"),("purchase_rate","Tìm → mua",GREEN)):
                 mode_fig.add_trace(go.Bar(x=[r["mode"] for r in modes],y=[r[metric]*100 for r in modes],name=label,marker_color=color))
             mode_fig.update_layout(barmode="group",yaxis_title="Tỷ lệ (%)")
             _layout(mode_fig)
@@ -172,10 +252,32 @@ def render_analysis_tab(tab: str, days: int):
               html.Div([html.Div("Lượt tìm",className="kpi-label"),html.Div(f"{data['total_searches']:,}",className="kpi-value")],className="kpi"),
               html.Div([html.Div("Không có kết quả",className="kpi-label"),html.Div(f"{data['no_result_rate']:.1%}",className="kpi-value")],className="kpi"),
               html.Div([html.Div("Tìm → xem",className="kpi-label"),html.Div(f"{data['click_rate']:.1%}",className="kpi-value")],className="kpi"),
+              html.Div([html.Div("Tìm → thêm giỏ",className="kpi-label"),html.Div(f"{data['add_to_cart_rate']:.1%}",className="kpi-value")],className="kpi"),
               html.Div([html.Div("Tìm → mua",className="kpi-label"),html.Div(f"{data['purchase_rate']:.1%}",className="kpi-value")],className="kpi"),
             ],className="kpis")
             return html.Div([kpis,html.Div([html.Section([html.H3("Truy vấn phổ biến"),dcc.Graph(figure=query_fig,config=GRAPH_CONFIG)],className="card span-2"),
               html.Section([html.H3("So sánh chế độ tìm kiếm"),dcc.Graph(figure=mode_fig,config=GRAPH_CONFIG)],className="card")],className="charts-row"),rising_table])
+
+        if tab == "tracking":
+            data=analytics.tracking_data_quality()
+            link_rate=(f"{data['purchase_link_rate']:.1%}" if data["purchase_link_rate"] is not None else "Chưa có purchase")
+            cards=[
+              ("Tổng event",f"{data['total_events']:,}"),
+              ("Purchase khớp order",f"{data['matched_purchase_events']:,}/{data['purchase_events']:,} · {link_rate}"),
+              ("Purchase không khớp",f"{data['unmatched_purchase_events']:,}"),
+              ("Thiếu product_id",f"{data['missing_product_id_events']:,}"),
+              ("Search thiếu query",f"{data['missing_search_query_events']:,}"),
+              ("Phiên bản event",f"v1: {data['version_1_events']:,} · phiên bản khác: {data['other_version_events']:,}"),
+            ]
+            return html.Div([
+              html.Div([html.Div([html.Div(label,className="kpi-label"),html.Div(value,className="kpi-value")],className="kpi")
+                        for label,value in cards],className="kpis"),
+              html.Section([html.H3("Mốc dữ liệu gần nhất"),
+                html.P(f"Event xảy ra gần nhất: {data['last_event_at'] or 'chưa có'}"),
+                html.P(f"Event được nhận gần nhất: {data['last_received_at'] or 'chưa có'}"),
+                html.P("Purchase được đối chiếu với commerce.orders theo order_id. Các số liệu này là tổng hợp, không hiển thị dữ liệu cá nhân."),
+                html.P("SDK mới gửi schema_version=1; event cũ được migration gán v1 để giữ tương thích.",className="footnote")],className="card")
+            ])
 
         clusters=analytics.segments(mode="preference")
         if not clusters:

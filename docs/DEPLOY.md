@@ -2,6 +2,11 @@
 
 Production profile có thể chạy trên OCI Ampere A1 Always Free và dùng các hostname DuckDNS. Đây là cấu hình demo/đồ án; Always Free không có SLA, OCI có thể thu hồi máy nhàn rỗi và dung lượng chạy model Ollama giới hạn bởi CPU/RAM.
 
+## Public preview miễn phí
+
+Chạy `docker compose --profile public-preview up -d --build` để bật Cloudflare Quick Tunnel. Cùng một host phục vụ storefront ở `/shop`, React admin ở `/login` và API qua `/api`; proxy giữ cookie staff giữa hai giao diện. Tunnel cấp URL tạm và có thể đổi khi container khởi động lại. Không dùng Quick Tunnel với dữ liệu hoặc tài khoản production; trước khi dùng thật hãy đặt mật khẩu admin mạnh và dùng profile production với domain HTTPS riêng.
+
+Dash analytics được proxy qua cùng tunnel tại `/analytics/` (cùng HTTP Basic Auth đã cấu hình cho Dash). Đường dẫn dashboard nội bộ là `http://localhost:8051/`; qua public preview dùng `https://<quick-tunnel-host>/analytics/`. Quick Tunnel là URL tạm thời, không phải production URL ổn định.
 ## Khuyến nghị cấu hình
 
 - OCI Always Free A1 có thể cấp tối đa tổng 2 OCPU và 12 GB RAM. Cấu hình này đủ để demo stack với Ollama 3B chạy CPU, nhưng inference và tính embedding sẽ chậm; không backfill vector đồng thời với tác vụ tải cao.
@@ -15,7 +20,7 @@ Production profile có thể chạy trên OCI Ampere A1 Always Free và dùng c�
 2. Tạo ba hostname DuckDNS, cùng trỏ về IPv4 VM: một hostname cho buyer/API, một cho admin, một cho analytics. Mở TCP 80/443 trong OCI Security List/NSG và firewall của VM; không mở PostgreSQL 5432 hoặc Ollama 11434 ra Internet.
 3. Copy `.env.prod.example` thành `.env.prod`; thay ba domain DuckDNS và tạo secrets riêng. Không commit file `.env.prod`.
 4. `POSTGRES_PASSWORD` phải là chuỗi URL-safe chỉ gồm chữ/số để connection string không bị sai. Tạo `JWT_SECRET`, `WRITE_KEY`, `DASH_SECRET_KEY` bằng bộ sinh mật khẩu ngẫu nhiên, mỗi giá trị tối thiểu 32 ký tự và khác nhau. Đặt password Dash/admin tối thiểu 12 ký tự. Không dùng lại tài khoản demo.
-5. Ollama dùng private network trong Compose, không mở port công khai. File mẫu trỏ `OLLAMA_BASE_URL` tới `http://ollama:11434`; bật profile `local-ai` khi kiểm tra cấu hình, khởi động và tải model.
+5. Ollama dùng private network trong Compose, không mở port công khai. File mẫu trỏ `OLLAMA_BASE_URL` tới `http://ollama:11434`; bật profile `local-ai` khi khởi động. `AI_INSIGHT_PROVIDER=ollama` là mặc định. Có thể chọn `gemini` và đặt `GEMINI_API_KEY` để dùng Gemini cho insight analytics; chỉ context số liệu tổng hợp được gửi đi, không gửi danh sách khách hoặc event thô. Đọc chính sách lưu trữ dữ liệu của nhà cung cấp trước khi bật trên dữ liệu thật.
 6. MoMo/VNPay có thể để trống khi chưa nghiệm thu thanh toán; cửa hàng vẫn hỗ trợ COD. Không đưa thông tin sandbox hoặc production vào source control.
 7. Chạy kiểm tra cấu hình: `docker compose --profile local-ai --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml config --quiet`.
 8. Khởi động: `docker compose --profile local-ai --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml up -d --build`.
@@ -62,11 +67,13 @@ Production không tạo sẵn tài khoản `admin/admin123`, `product/product123
 docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml ps
 docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml logs --tail=200 api db proxy
 curl -fsS https://DOMAIN/health
+curl -fsS https://DOMAIN/health/ready
 ```
 
 - Xác nhận `/docs` và `/openapi.json` trả 404; DB/API/Dash không có port host được publish, chỉ Caddy lộ 80/443.
 - Thử login staff, CRUD theo role, search text/ảnh, thêm giỏ, checkout COD/coupon, analytics, RFM/retention và Dash Basic Auth.
 - Xác nhận đường sinh bằng Ollama local: `docker compose --profile local-ai --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml exec api python -m scripts.test_llm`. Bài này không dùng API key; cần model tải xong và Ollama chỉ reachable trong mạng riêng.
+- Public preview dùng đường dẫn `/analytics/` cho Dash; đường dẫn này cũng được bảo vệ bằng HTTP Basic Auth. Trong cấu hình production, dùng hostname analytics riêng như phần Caddy routing, không dùng Quick Tunnel làm URL ổn định.
 - Xác nhận cookie phiên đăng nhập có `Secure`, `HttpOnly`, `SameSite=Lax`; cookie visitor không HttpOnly do SDK storefront cần đọc anonymous ID.
 - Kiểm tra TLS, domain redirect, CORS chỉ cho admin/analytics origins, backup mới và restore trên DB tạm.
 - Trên staging/disposable stack, chạy `docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml exec api python -m scripts.load_smoke --base-url https://DOMAIN --requests 60 --workers 6`: GET buyer pages tạo analytics event.

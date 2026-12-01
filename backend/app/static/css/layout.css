@@ -32,6 +32,10 @@
 .site-search button:hover { background: var(--green-dark); }
 .site-search button svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-width: 1.8; }
 .header-actions { display: flex; align-items: center; justify-content: flex-end; gap: 15px; }
+.staff-portal-action { padding: 0 9px; border: 1px solid var(--line); border-radius: 9px; color: var(--green); }
+.staff-login-note { display: grid; gap: 7px; margin: 18px 0; padding: 14px; border: 1px solid #d6e6d9; border-radius: 12px; background: #f3f8f2; color: var(--ink-soft); font-size: 12px; line-height: 1.5; }
+.staff-login-note strong { color: var(--green-dark); font-size: 13px; }
+.staff-login-note .button { justify-self: start; margin-top: 3px; }
 .header-action { position: relative; display: inline-flex; min-height: 44px; align-items: center; justify-content: center; gap: 6px; color: var(--ink-soft); font-size: 11px; font-weight: 700; text-decoration: none; white-space: nowrap; }
 .header-action:hover { color: var(--green); }
 .header-action svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.65; }

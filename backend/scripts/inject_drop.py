@@ -19,21 +19,34 @@ TAG="engagement_drop_demo"
 
 def cleanup():
     with engine.begin() as conn:
+        sessions=conn.execute(text("""SELECT DISTINCT session_id FROM analytics.events
+          WHERE properties->>'simulation'=:tag"""),{"tag":TAG}).scalars().all()
+        identities=conn.execute(text("""SELECT DISTINCT anonymous_id FROM analytics.events
+          WHERE properties->>'simulation'=:tag"""),{"tag":TAG}).scalars().all()
         conn.execute(text("DELETE FROM analytics.events WHERE properties->>'simulation'=:tag"),{"tag":TAG})
-        conn.execute(text("DELETE FROM analytics.sessions s WHERE NOT EXISTS (SELECT 1 FROM analytics.events e WHERE e.session_id=s.session_id)"))
-        conn.execute(text("DELETE FROM analytics.identities i WHERE NOT EXISTS (SELECT 1 FROM analytics.sessions s WHERE s.anonymous_id=i.anonymous_id)"))
-    print("Đã xóa event/phiên mô phỏng có tag; event thật và lịch sử cảnh báo được giữ nguyên.")
+        if sessions:
+            conn.execute(text("""DELETE FROM analytics.sessions s WHERE s.session_id=ANY(:ids)
+              AND NOT EXISTS (SELECT 1 FROM analytics.events e WHERE e.session_id=s.session_id)"""),{"ids":sessions})
+        if identities:
+            conn.execute(text("""DELETE FROM analytics.identities i WHERE i.anonymous_id=ANY(:ids)
+              AND NOT EXISTS (SELECT 1 FROM analytics.sessions s WHERE s.anonymous_id=i.anonymous_id)"""),{"ids":identities})
+        conn.execute(text("""DELETE FROM analytics.alerts WHERE left(message,length(:prefix))=:prefix"""),
+                     {"prefix":f"[DEMO {TAG}] "})
+    print("Đã xóa riêng event/phiên/identity thuộc demo và cảnh báo demo; dữ liệu khác được giữ nguyên.")
 
 
 def main(remove: bool):
     if remove:
         cleanup();return
+    import os
+    if os.getenv("APP_ENV", "development").lower() == "production":
+        raise RuntimeError("Không cho phép bơm dữ liệu mô phỏng engagement vào production")
     # Repeated demo runs replace only this script's tagged rows instead of accumulating.
     cleanup()
     now=datetime.now(timezone.utc).replace(microsecond=0)
-    with engine.connect() as conn:
-        latest=conn.execute(text("SELECT max(ts)::date FROM analytics.events")).scalar()
-    target=max(now.date(),(latest+timedelta(days=1)) if latest else now.date())
+    # The latest simulated day is yesterday UTC so the alert uses a complete day
+    # and never writes future-dated activity into the shared analytics history.
+    target=now.date()-timedelta(days=1)
     identities=set();sessions=[];events=[]
     event_names=["page_view","view_product","add_to_cart","begin_checkout","purchase"]
     # The previous 14 days have 120 visitors and 5 steps each. Today has only 12 visitors.
@@ -59,8 +72,8 @@ def main(remove: bool):
               VALUES %s ON CONFLICT(session_id) DO NOTHING""",sessions,page_size=1000)
             execute_values(cur,"""INSERT INTO analytics.events(event_id,anonymous_id,customer_id,session_id,event_name,ts,properties)
               VALUES %s ON CONFLICT(event_id) DO NOTHING""",events,page_size=5000)
-    alerts=check_alerts()
-    print(f"Đã thêm {len(events)} event mô phỏng đến ngày {target}, không xóa dữ liệu thật.")
+    alerts=check_alerts(simulation_tag=TAG)
+    print(f"Đã thêm {len(events)} event mô phỏng đến ngày {target}; cảnh báo chỉ được tính trên dữ liệu có tag riêng.")
     for alert in alerts: print("⚠️",alert["message"])
     if not alerts: print("Không vượt ngưỡng với dữ liệu đang có; xem xét cleanup event mô phỏng cũ hoặc đặt ngày thử nghiệm.")
 

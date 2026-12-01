@@ -23,6 +23,7 @@ services:
       WRITE_KEY: ${WRITE_KEY:?set WRITE_KEY}
       BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:?set BOOTSTRAP_ADMIN_USERNAME}
       BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:?set BOOTSTRAP_ADMIN_PASSWORD}
+      ADMIN_PORTAL_URL: https://${ADMIN_DOMAIN:?set ADMIN_DOMAIN}
       DASH_USERNAME: ${DASH_USERNAME:?set DASH_USERNAME}
       DASH_PASSWORD: ${DASH_PASSWORD:?set DASH_PASSWORD}
       DASH_SECRET_KEY: ${DASH_SECRET_KEY:?set DASH_SECRET_KEY}
@@ -45,7 +46,7 @@ services:
     expose: ["8000"]
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -54,6 +55,7 @@ services:
     build:
       args:
         VITE_API_URL: https://${DOMAIN:?set DOMAIN}
+        VITE_STOREFRONT_URL: https://${DOMAIN:?set DOMAIN}/shop
     ports: !reset []
     expose: ["80"]
     restart: unless-stopped
@@ -62,10 +64,16 @@ services:
     environment:
       APP_ENV: production
       DATABASE_URL: postgresql://${POSTGRES_USER:?set POSTGRES_USER}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:?set POSTGRES_DB}
+      ADMIN_PORTAL_URL: https://${ADMIN_DOMAIN:?set ADMIN_DOMAIN}
       DB_POOL_SIZE: ${DASH_DB_POOL_SIZE:-3}
       DB_MAX_OVERFLOW: ${DASH_DB_MAX_OVERFLOW:-3}
     ports: !reset []
     expose: ["8050"]
+    restart: unless-stopped
+
+  segment-scheduler:
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:?set POSTGRES_USER}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:?set POSTGRES_DB}
     restart: unless-stopped
 
   proxy:

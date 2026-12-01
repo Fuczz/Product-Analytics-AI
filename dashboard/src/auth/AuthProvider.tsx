@@ -9,8 +9,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signOut = async () => { try { await api.logout(); } catch { /* clear local session even if the API is unavailable */ } logout(); };
   useEffect(() => {
     const expire = () => logout(); window.addEventListener('auth:expired', expire);
-    if (sessionStorage.getItem('token') || localStorage.getItem('token')) api.me().then(setMe).catch(logout).finally(() => setLoading(false));
-    else setLoading(false);
+    // Resolve either a saved bearer token or the shared HttpOnly staff cookie.
+    api.me().then(setMe).catch(() => {
+      if (sessionStorage.getItem('token') || localStorage.getItem('token')) logout();
+    }).finally(() => setLoading(false));
     return () => window.removeEventListener('auth:expired', expire);
   }, []);
   const login = async (username: string, password: string, remember: boolean) => {

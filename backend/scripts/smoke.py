@@ -7,6 +7,7 @@ An admin login audit entry is intentionally retained as a genuine audit record.
 from __future__ import annotations
 
 import os
+import json
 import secrets
 import time
 from urllib.parse import urlparse
@@ -158,6 +159,9 @@ def check_admin_catalog(client: httpx.Client, token: str) -> None:
         check(category_off.status_code==200 and brand_off.status_code==200,"Admin can archive catalog taxonomy entries")
         product_login=client.post("/auth/login",json={"username":"product","password":"product123"})
         check(product_login.status_code==200,"Product role can authenticate")
+        product_home=client.get("/shop")
+        check("aria-label=\"Đến cổng quản trị\"" in product_home.text,
+              "Product staff can switch sites under their assigned role")
         product_headers={"Authorization":f"Bearer {product_login.json()['token']}"}
         denied=client.get("/commerce/admin/banners",headers=product_headers)
         check(denied.status_code==403,"Role without promotions:view is denied banner access")
@@ -191,12 +195,18 @@ def run() -> None:
                                     {"id":product_id}).scalar_one()
 
     try:
-        with httpx.Client(base_url=BASE_URL, follow_redirects=True, timeout=30) as client:
+        with httpx.Client(base_url=BASE_URL, follow_redirects=True, timeout=120) as client:
             health = client.get("/health")
             check(health.status_code == 200 and health.json().get("ok") is True, "GET /health")
 
             home = client.get("/shop")
             check(home.status_code == 200 and "Mộc Market" in home.text, "GET /shop")
+            buyer_login=client.get("/shop/login")
+            check(buyer_login.status_code==200 and "Bạn là nhân viên?" not in buyer_login.text and
+                  "Đến cổng quản trị" not in buyer_login.text and "staff-login-note" not in buyer_login.text,
+                  "Buyer login has no staff-only instructions or admin link")
+            check("aria-label=\"Đến cổng quản trị\"" not in home.text,
+                  "Unauthenticated buyers do not see the admin site switch")
             anonymous_id = client.cookies.get("shop_visitor")
             session_id = client.cookies.get("shop_session")
             check(bool(anonymous_id and session_id), "Storefront assigns visitor and session cookies")
@@ -212,10 +222,36 @@ def run() -> None:
             check(suggestions.status_code==200 and any("Bình giữ nhiệt" in p["name"] for p in suggestions.json()["products"]),
                   "Autocomplete suggests matching products")
 
+            assistant=client.post("/shop/api/assistant",data={"question":"bình giữ nhiệt inox","csrf_token":csrf_token})
+            assistant_data=assistant.json() if assistant.status_code==200 else {}
+            check(assistant.status_code==200 and assistant_data.get("search_type")=="text" and
+                  any(item.get("slug")=="binh-giu-nhiet" for item in assistant_data.get("products",[])),
+                  "Chatbox text search returns the relevant catalog product")
+            check("catalog-text" in assistant_data.get("search_methods",[]) and
+                  "text-to-image" in assistant_data.get("search_methods",[]),
+                  "Chatbox combines multilingual catalog and CLIP text-to-image retrieval")
+            context_ids=[item["product_id"] for item in assistant_data["products"] if item.get("slug")=="binh-giu-nhiet"]
+            followup=client.post("/shop/api/assistant",data={"question":"món bình giữ nhiệt đó giá bao nhiêu?",
+                "context_product_ids":json.dumps(context_ids),"conversation":json.dumps([
+                  {"role":"user","content":"bình giữ nhiệt inox"},{"role":"assistant","content":assistant_data["answer"]}]),
+                "csrf_token":csrf_token})
+            followup_data=followup.json() if followup.status_code==200 else {}
+            check(followup.status_code==200 and any(item.get("slug")=="binh-giu-nhiet" for item in followup_data.get("products",[])),
+                  "Sales chat retrieves current catalog facts for a follow-up about the previous result")
+            greeting=client.post("/shop/api/assistant",data={"question":"Xin chào bạn",
+                "conversation":json.dumps([{"role":"user","content":"bình giữ nhiệt inox"},
+                    {"role":"assistant","content":assistant_data.get("answer","")}]),"csrf_token":csrf_token})
+            greeting_data=greeting.json() if greeting.status_code==200 else {}
+            check(greeting.status_code==200 and "Mộc Market" in greeting_data.get("answer","") and
+                  greeting_data.get("products")==[],"Chatbox handles greetings as a sales conversation, not a search")
+
             detail = client.get(f"/shop/products/{slug}")
             check(detail.status_code == 200 and product_name in detail.text, "GET product detail")
             from_search=client.get(f"/shop/products/{slug}",params={"ref":"search","q":"smoke query","pos":1,"mode":"hybrid"})
             check(from_search.status_code==200,"Search result click attribution URL renders")
+            from_assistant=client.get("/shop/products/binh-giu-nhiet",params={
+              "ref":"assistant","q":"bình giữ nhiệt inox","pos":1,"mode":"assistant-text"})
+            check(from_assistant.status_code==200,"Chatbox recommendation click attribution URL renders")
 
             forged_add = client.post(f"/shop/cart/add/{product_id}", data={"quantity": 1})
             check(forged_add.status_code == 403, "POST without CSRF token is rejected")
@@ -281,20 +317,53 @@ def run() -> None:
             check("không thể tự hủy" in duplicate_cancel.text.lower(),
                   "Repeated cancellation is rejected without restoring stock again")
 
-            login = client.post("/auth/login", json={"username": "admin", "password": "admin123"})
-            check(login.status_code == 200, "Admin login")
+            login = client.post("/auth/login", json={"username": "admin@moc.com", "password": "admin@123"},
+                                headers={"Origin":"http://localhost:8501"})
+            check(login.status_code == 200, "Admin email login")
+            check(login.headers.get("access-control-allow-origin")=="http://localhost:8501" and
+                  login.headers.get("access-control-allow-credentials")=="true" and
+                  "analytics_staff_session=" in login.headers.get("set-cookie","").lower() and
+                  "httponly" in login.headers.get("set-cookie","").lower(),
+                  "Admin login sets a shared HttpOnly staff session for the storefront")
             token = login.json()["token"]
+            cookie_auth=client.get("/auth/me")
+            check(cookie_auth.status_code==200 and cookie_auth.json().get("username")=="admin@moc.com",
+                  "Admin API session can be recovered from the HttpOnly cookie without another login")
+            staff_home=client.get("/shop")
+            check("aria-label=\"Đến cổng quản trị\"" in staff_home.text,
+                  "Authenticated staff can switch from storefront to the admin portal")
+            client.get("/shop/login")
+            staff_store_login=client.post("/shop/login",data={"email":"admin@moc.com","password":"admin@123",
+                "next":"/shop","csrf_token":client.cookies.get("shop_csrf")})
+            check(staff_store_login.status_code==200 and client.cookies.get("analytics_staff_session") and
+                  not client.cookies.get("buyer_token"),
+                  "Staff can log in from storefront and receives a staff-only session")
+            store_cookie_auth=client.get("/auth/me")
+            check(store_cookie_auth.status_code==200 and store_cookie_auth.json().get("role")=="admin",
+                  "Storefront staff session authenticates the admin API without a password prompt")
+            staff_store_home=client.get("/shop")
+            check("aria-label=\"Đến cổng quản trị\"" in staff_store_home.text,
+                  "Staff storefront login enables switching to the admin portal")
             overview = client.get("/analytics/overview", headers={"Authorization": f"Bearer {token}"})
             check(overview.status_code == 200 and "totals" in overview.json(),
                   "Authorized analytics overview")
             check_admin_catalog(client,token)
+            logout=client.post("/auth/logout",headers={"Authorization":f"Bearer {token}"})
+            check(logout.status_code==200 and "analytics_staff_session" in logout.headers.get("set-cookie","")
+                  and "max-age=0" in logout.headers.get("set-cookie","").lower(),
+                  "Staff logout expires the shared HttpOnly site-switch session")
+            after_staff_logout=client.get("/shop")
+            check("aria-label=\"Đến cổng quản trị\"" not in after_staff_logout.text,
+                  "The storefront hides the admin switch after staff logout")
 
         with engine.connect() as conn:
             events = conn.execute(text("""SELECT event_name,properties FROM analytics.events
               WHERE session_id=:session"""), {"session": session_id}).all()
         recorded = {row[0] for row in events}
-        for event_name in ("view_product", "add_to_cart", "purchase", "search"):
+        for event_name in ("view_product", "add_to_cart", "purchase", "search", "assistant_message"):
             check(event_name in recorded, f"Database contains {event_name} event for smoke session")
+        check(any(row[0] == "assistant_message" and row[1].get("intent") == "product_search" for row in events),
+              "Sales assistant conversation turn is tracked separately from search")
         check(any(row[0] == "search" and row[1].get("has_query") is True for row in events),
               "Search event stores the current has_query property")
         check(any(row[0] == "search" and row[1].get("mode") in {"hybrid","keyword"}
@@ -303,6 +372,9 @@ def run() -> None:
         check(any(row[0] == "view_product" and row[1].get("ref")=="search"
                   and row[1].get("position")==1 for row in events),
               "Product view records search-result position attribution")
+        check(any(row[0] == "view_product" and row[1].get("ref")=="assistant"
+                  and row[1].get("position")==1 for row in events),
+              "Product view records assistant-result position attribution")
     finally:
         cleanup(EMAIL, anonymous_id, session_id, search_query)
         print("CLEANUP: smoke buyer/order/stock/events/catalog/auth attempts removed; admin login audit retained", flush=True)

@@ -22,8 +22,10 @@ services:
       DATABASE_URL: postgresql://analytics:analytics@db:5432/analytics
       JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me}
       WRITE_KEY: ${WRITE_KEY:-demo-write-key}
-      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
+      AI_INSIGHT_PROVIDER: ${AI_INSIGHT_PROVIDER:-ollama}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
       VNPAY_TMN_CODE: ${VNPAY_TMN_CODE:-}
       VNPAY_HASH_SECRET: ${VNPAY_HASH_SECRET:-}
       VNPAY_PAYMENT_URL: ${VNPAY_PAYMENT_URL:-https://sandbox.vnpayment.vn/paymentv2/vpcpay.html}
@@ -39,17 +41,20 @@ services:
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2}
       EMBEDDING_DIM: ${EMBEDDING_DIM:-384}
       EMBEDDING_CACHE_DIR: /root/.cache/fastembed
+      FASTEMBED_CACHE_PATH: /root/.cache/fastembed
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-}
       CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-}
       CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-}
+      ADMIN_PORTAL_URL: ${ADMIN_PORTAL_URL:-http://localhost:8501}
+      CORS_ORIGINS: "${CORS_ORIGINS:-http://localhost:8501,http://127.0.0.1:8501}"
     volumes:
       - embedding_cache:/root/.cache/fastembed
     depends_on:
       db: { condition: service_healthy }
     ports: ["8000:8000"]
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2).read()"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=2).read()"]
       interval: 5s
       timeout: 3s
       retries: 30
@@ -59,7 +64,8 @@ services:
     build:
       context: ./dashboard
       args:
-        VITE_API_URL: http://localhost:8000
+        VITE_API_URL: /api
+        VITE_STOREFRONT_URL: http://localhost:8000/shop
     depends_on: [api]
     ports: ["8501:80"]
 
@@ -72,9 +78,21 @@ services:
       DASH_USERNAME: ${DASH_USERNAME:-admin}
       DASH_PASSWORD: ${DASH_PASSWORD:-dashboard123}
       DASH_SECRET_KEY: ${DASH_SECRET_KEY:-dev-only-change-before-deploy}
+      DASH_REQUESTS_PATHNAME_PREFIX: /analytics/
+      ADMIN_PORTAL_URL: ${ADMIN_PORTAL_URL:-http://localhost:8501}
     depends_on:
       db: { condition: service_healthy }
     ports: ["8051:8050"]
+
+  segment-scheduler:
+    build: ./backend
+    image: school-analytics-backend
+    command: ["python", "-m", "scripts.snapshot_segments_daily"]
+    environment:
+      DATABASE_URL: postgresql://analytics:analytics@db:5432/analytics
+    depends_on:
+      api: { condition: service_healthy }
+    restart: unless-stopped
 
   ollama:
     image: ollama/ollama:latest
@@ -84,8 +102,8 @@ services:
     expose: ["11434"]
     restart: unless-stopped
 
-  # Temporary, buyer-store-only public preview. The gateway intentionally
-  # blocks admin/API/database routes before Cloudflare Quick Tunnel sees them.
+  # Temporary public preview for buyer, authenticated admin, analytics and API.
+  # Database and Ollama remain private to the Docker network.
   public-preview-gateway:
     image: nginx:1.27-alpine
     profiles: ["public-preview"]

@@ -139,3 +139,14 @@
 - **Giới hạn còn lại:** Không có domain/VPS để kiểm tra public DNS/TLS/deploy thật. SMTP, thanh toán online, monitoring/WAF, HA/restore drill, CDN/object storage, DB role Dash read-only và shared limiter/cache khi scale ngang cần cấu hình môi trường thật. Stage 7 accessibility/viewport checklist còn tồn tại.
 - **Dữ liệu local sau kiểm thử:** 100,326 analytics events, gồm đúng 290 event demo mô phỏng Stage 11; 197 active products/embeddings. Một `page_view` do smoke GET homepage trong lượt xác minh được xóa chính xác theo event/session ID ngay sau khi kiểm tra; không tác động các event khác. Volume demo `school-analytics_pgdata` được giữ nguyên.
 - **Trạng thái:** Giai đoạn 12 (cuối roadmap ban đầu) hoàn thành ở mức code và kiểm tra staging cục bộ; chưa triển khai Internet.
+
+## Giai đoạn 13 — Độ tin cậy tracking, cảnh báo và AI có căn cứ
+
+- **Đã làm:** Event API kiểm tra thuộc tính bắt buộc theo loại event và nhận `schema_version`; migration 015 lưu phiên bản và thời điểm server nhận event. Thêm tổng hợp chất lượng tracking, đối chiếu purchase với `commerce.orders`, route có permission `tracking:view` và tab Dash tương ứng.
+- **Đã làm:** Bộ sinh dữ liệu 100K liên kết purchase event với order, item và payment qua cùng `order_id`; event của khách ẩn danh không giả định đã mua. Bộ sinh cập nhật lại đúng event ID mô phỏng khi chạy lặp.
+- **Đã làm:** Cảnh báo so sánh ngày UTC đã hoàn tất với 14 ngày lịch trước đó; demo cảnh báo được cô lập theo tag, ghi metric demo riêng, không được phép chạy ở production và cleanup chỉ nhắm session/identity thuộc chính các event demo.
+- **Đã làm:** AI insight/brief trả về căn cứ funnel có thời gian quan sát, số phiên từng bước, tỷ lệ chuyển tiếp và số phiên rơi rụng; UI hiển thị căn cứ này cạnh nhãn nguồn rule-based/Ollama. Readiness endpoint kiểm tra kết nối DB; Dash dùng URL admin theo cấu hình production.
+- **Đã làm:** Funnel giữ nguyên 5 bước bắt buộc của đề, đồng thời trả trung vị thời gian giữa từng bước để phân biệt rơi rụng với hành trình kéo dài; màn hình quản trị hiển thị thêm chỉ số này.
+- **Kiểm tra trong lượt:** Python AST parse 7 file thành công; `docker compose config --quiet` thành công; TypeScript/Vite production build thành công (còn cảnh báo bundle JS lớn hơn 500 KB).
+- **Chưa nghiệm thu runtime:** Docker Engine không kết nối được trong môi trường hiện tại; chưa chạy migration 015, API/PostgreSQL, smoke, dữ liệu 100K, mô phỏng cảnh báo, Ollama thật hoặc kiểm tra Chrome. Không tạo/xóa dữ liệu DB trong giai đoạn này.
+- **Trạng thái:** Bổ sung mã đã hoàn tất ở các mục nêu trên; cần Docker hoạt động để kiểm tra end-to-end trước khi coi task 1–5 đã nghiệm thu.

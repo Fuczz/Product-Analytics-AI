@@ -69,8 +69,9 @@ Storefront có chatbox `POST /shop/api/assistant`: văn bản dùng hybrid searc
 - Event ingestion: `POST /track`, `POST /track/batch`.
 - Analytics: `GET /analytics/overview`, `/analytics/funnel`, `/analytics/retention`, `/analytics/segments`, `/analytics/journey`.
 - Cảnh báo: `GET /alerts`, `POST /alerts/check`.
-- AI: `GET /ai/insights`, `POST /ai/ab-brief`; gọi Anthropic khi có key, nếu không thì rule-based.
-- `GET /health` hiện chỉ trả `{"ok": true}`; route này chưa ping DB.
+- AI: `GET /ai/insights`, `POST /ai/ab-brief`; số liệu được tính từ PostgreSQL, Ollama local/RAG là tùy chọn để diễn giải; fallback rule-based không gọi dịch vụ AI bên ngoài.
+- Chất lượng tracking: `GET /analytics/data-quality` trả số liệu tổng hợp về hợp đồng event, schema version và purchase/order linkage; quyền `tracking:view`.
+- `GET /health` là liveness check; `GET /health/ready` kiểm tra kết nối PostgreSQL và được dùng trong healthcheck Compose.
 
 ## Sơ đồ dữ liệu hiện có
 

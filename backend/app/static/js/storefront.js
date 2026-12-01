@@ -51,6 +51,8 @@
   const assistantQuestion = document.getElementById("assistant-question");
   const assistantImage = document.getElementById("assistant-image");
   const assistantFileName = document.querySelector("[data-assistant-file]");
+  const assistantHistory = [];
+  let assistantProductContext = [];
   const closeAssistant = () => {
     if (!assistantPanel || assistantPanel.hidden) return;
     assistantPanel.hidden = true;
@@ -89,22 +91,36 @@
     if (!question && !file) { assistantStatus.textContent = "Nhập câu hỏi hoặc chọn ảnh trước nhé."; return; }
     if (file && file.size > 5 * 1024 * 1024) { assistantStatus.textContent = "Ảnh tìm kiếm tối đa 5 MB."; return; }
     assistantMessage(file ? `Tìm sản phẩm theo ảnh: ${file.name}${question ? ` · ${question}` : ""}` : question, "user");
+    const historyForRequest = assistantHistory.slice(-6);
     assistantStatus.textContent = "Đang tìm trong catalog…";
     const submit = assistantForm.querySelector('[type="submit"]');
     submit.disabled = true;
     try {
-      const response = await fetch("/shop/api/assistant", { method: "POST", body: new FormData(assistantForm),
+      const formData = new FormData(assistantForm);
+      formData.set("conversation", JSON.stringify(historyForRequest));
+      formData.set("context_product_ids", JSON.stringify(assistantProductContext));
+      const response = await fetch("/shop/api/assistant", { method: "POST", body: formData,
         headers: { Accept: "application/json" } });
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail || "Không thể tìm sản phẩm lúc này.");
-      assistantMessage(result.answer || "Đây là những sản phẩm phù hợp mình tìm được.");
+      const answer = result.answer || "Đây là những sản phẩm phù hợp mình tìm được.";
+      assistantMessage(answer);
+      assistantHistory.push({ role: "user", content: question || "Tìm sản phẩm theo ảnh" },
+        { role: "assistant", content: answer });
+      if (result.intent !== "conversation") {
+        assistantProductContext = (result.products || []).map((product) => product.product_id).filter(Boolean).slice(0, 8);
+      }
+      if (assistantHistory.length > 8) assistantHistory.splice(0, assistantHistory.length - 8);
       if (result.products?.length) {
         const list = document.createElement("div");
         list.className = "assistant-products";
-        result.products.forEach((product) => {
+        const attributionQuery = question || (file ? "Tìm bằng ảnh" : "");
+        result.products.forEach((product, index) => {
           const card = document.createElement("a");
           card.className = "assistant-product";
-          card.href = `/shop/products/${encodeURIComponent(product.slug)}`;
+          const attribution = new URLSearchParams({ ref: "assistant", q: attributionQuery,
+            pos: String(index + 1), mode: `assistant-${result.search_type || "text"}` });
+          card.href = `/shop/products/${encodeURIComponent(product.slug)}?${attribution}`;
           const img = document.createElement("img");
           img.src = product.matched_image || product.image_url || "/static/products/doi-song.svg";
           img.alt = ""; img.loading = "lazy"; img.width = 56; img.height = 56;
@@ -120,7 +136,17 @@
         });
         assistantLog.append(list); assistantLog.scrollTop = assistantLog.scrollHeight;
       }
-      assistantStatus.textContent = result.source === "ollama_rag" ? "Đã trả lời từ catalog với Ollama local." : "Đã tìm trực tiếp trong cơ sở dữ liệu cửa hàng.";
+      if (result.source === "ollama_rag") {
+        assistantStatus.textContent = "Đã dùng Ollama local để diễn đạt kết quả catalog đã truy xuất.";
+      } else if (result.search_type === "multimodal") {
+        assistantStatus.textContent = "Đã kết hợp ảnh và mô tả để tìm trong catalog.";
+      } else if (result.search_type === "image") {
+        assistantStatus.textContent = "Đã so sánh ảnh với gallery sản phẩm.";
+      } else {
+        assistantStatus.textContent = result.search_methods?.includes("text-to-image")
+          ? "Đã kết hợp tìm kiếm catalog và embedding đa phương thức ảnh–văn bản."
+          : "Đã tìm trong catalog bằng từ khóa và embedding văn bản.";
+      }
       assistantQuestion.value = "";
       if (assistantImage) assistantImage.value = "";
       if (assistantFileName) assistantFileName.textContent = "";

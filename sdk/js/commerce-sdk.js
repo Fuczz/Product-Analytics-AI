@@ -5,9 +5,9 @@ class CommerceAnalytics {
     Object.assign(this,{host:host.replace(/\/$/,""),writeKey,flushAt,queue:[],anonymousId,sessionId});
   }
   newSession(){this.sessionId=crypto.randomUUID();}
-  track(eventName,properties={}){
+  track(eventName,properties={},schemaVersion=1){
     this.queue.push({event_id:crypto.randomUUID(),anonymous_id:this.anonymousId,session_id:this.sessionId,
-      event_name:eventName,ts:new Date().toISOString(),properties,device:"web"});
+      event_name:eventName,schema_version:schemaVersion,ts:new Date().toISOString(),properties,device:"web"});
     if(this.queue.length>=this.flushAt)return this.flush();
   }
   async flush(){

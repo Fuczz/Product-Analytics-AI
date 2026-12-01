@@ -1,5 +1,6 @@
 """Validated request schemas for the commerce storefront and analytics tracking."""
 from datetime import datetime, timedelta, timezone
+from math import isfinite
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -8,7 +9,7 @@ from urllib.parse import urlsplit
 
 ALLOWED_EVENTS = {
     "page_view", "view_category", "view_product", "search", "sign_up", "login",
-    "add_to_cart", "remove_from_cart", "begin_checkout", "purchase", "refund",
+    "add_to_cart", "remove_from_cart", "begin_checkout", "purchase", "refund", "assistant_message",
 }
 
 
@@ -17,6 +18,7 @@ class EventIn(BaseModel):
     anonymous_id: UUID
     session_id: UUID
     event_name: str
+    schema_version: int = Field(default=1, ge=1, le=32767)
     ts: datetime | None = None
     properties: dict[str, Any] = Field(default_factory=dict)
     device: str | None = Field(None, max_length=32)
@@ -39,6 +41,42 @@ class EventIn(BaseModel):
         if value > datetime.now(timezone.utc) + timedelta(minutes=5):
             raise ValueError("ts không được ở tương lai")
         return value
+
+    @model_validator(mode="after")
+    def validate_event_properties(self):
+        required = {
+            "view_product": "product_id",
+            "add_to_cart": "product_id",
+            "remove_from_cart": "product_id",
+            "search": "query",
+            "purchase": "order_id",
+            "refund": "order_id",
+        }
+        field = required.get(self.event_name)
+        if field:
+            value=self.properties.get(field)
+            if value is None or not str(value).strip():
+                raise ValueError(f"properties.{field} là bắt buộc với event {self.event_name}")
+            if field=="query" and not isinstance(value,str):
+                raise ValueError("properties.query phải là chuỗi")
+        if self.event_name in {"purchase", "refund"} and "value" in self.properties:
+            try:
+                amount = float(self.properties["value"])
+            except (TypeError, ValueError):
+                raise ValueError("properties.value phải là số không âm")
+            if not isfinite(amount) or amount < 0:
+                raise ValueError("properties.value phải là số không âm")
+        if self.event_name in {"add_to_cart", "remove_from_cart"} and "quantity" in self.properties:
+            try:
+                raw_quantity=self.properties["quantity"]
+                if isinstance(raw_quantity,bool):
+                    raise ValueError
+                quantity = float(raw_quantity)
+            except (TypeError, ValueError):
+                raise ValueError("properties.quantity phải là số nguyên dương")
+            if not isfinite(quantity) or not quantity.is_integer() or quantity <= 0:
+                raise ValueError("properties.quantity phải là số nguyên dương")
+        return self
 
 
 class CustomerRegister(BaseModel):

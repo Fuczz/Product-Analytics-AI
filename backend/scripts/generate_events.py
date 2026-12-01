@@ -84,24 +84,41 @@ def main(n_events: int, days: int):
                 break
             depth += 1
         path = STEPS[:depth]
+        # Orders require an account in the commerce schema. Anonymous sessions
+        # can browse/cart/checkout, but cannot emit a paid purchase event.
+        if customer_id is None and "purchase" in path:
+            path.remove("purchase")
         if depth < 5 and rng.random() < .3:
             path += ["search"]
         device = str(rng.choice(["mobile", "desktop", "tablet"], p=[.66, .31, .03]))
-        properties_last = {}
+        product_id,product_name,price=catalog[int(rng.integers(0,len(catalog)))]
+        elapsed_seconds=0
         for step_index, name in enumerate(path):
             if event_count >= n_events:
                 break
+            elapsed_seconds += int(rng.integers(20, 180))
+            event_ts = ts + timedelta(seconds=elapsed_seconds)
             if name == "purchase":
-                properties = {"product_id": str(catalog[int(rng.integers(0,len(catalog)))][0]),
-                  "order_id": uid(f"simulated-order:{session_id}"), "value": int(rng.integers(89000,800000)), "currency":"VND"}
+                order_id = uid(f"event-order:{session_id}")
+                quantity=int(rng.integers(1,3));amount=int(Decimal(price)*quantity)
+                properties = {"product_id":str(product_id),"order_id":order_id,
+                  "value":amount,"currency":"VND"}
+                order_rows.append((order_id,customer_id,"completed","cod","paid",amount,0,amount,
+                  "Khách demo","0900000000","Địa chỉ dữ liệu demo","Đơn liên kết với purchase event",event_ts))
+                item_rows.append((order_id,product_id,product_name,price,quantity,amount))
+                payment_rows.append((uid(f"event-payment:{session_id}"),order_id,"demo",
+                  f"demo-session-{session_id}",amount,"paid",event_ts))
             elif name in ("view_product", "add_to_cart"):
-                properties = {"product_id": str(catalog[int(rng.integers(0,len(catalog)))][0]), "currency": "VND"}
+                properties = {"product_id":str(product_id),"currency":"VND"}
+                if name == "add_to_cart":
+                    properties["quantity"] = 1
+            elif name == "search":
+                properties = {"query":str(rng.choice(["bình giữ nhiệt","tai nghe không dây","sổ kế hoạch"])),
+                  "mode":"keyword","result_count":int(rng.integers(0,12))}
             else:
                 properties = {"source": str(rng.choice(["direct", "search", "social", "email"]))}
             eid = uid(f"event:{session_id}:{step_index}")
-            event_ts = ts + timedelta(seconds=step_index * int(rng.integers(20, 180)))
             events.append((eid, anonymous_id, customer_id, session_id, name, event_ts, json.dumps(properties)))
-            properties_last = properties
             event_count += 1
         sessions.append((session_id, anonymous_id, customer_id, ts, ts + timedelta(minutes=int(rng.integers(1, 25))), device,
                          str(rng.choice(["direct", "search", "social", "email"]))))
@@ -121,7 +138,8 @@ def main(n_events: int, days: int):
         execute_values(cur,"""INSERT INTO analytics.sessions(session_id,anonymous_id,customer_id,started_at,ended_at,device,source)
           VALUES %s ON CONFLICT(session_id) DO NOTHING""",sessions,page_size=5000)
         execute_values(cur,"""INSERT INTO analytics.events(event_id,anonymous_id,customer_id,session_id,event_name,ts,properties)
-          VALUES %s ON CONFLICT(event_id) DO NOTHING""",events,page_size=10000)
+          VALUES %s ON CONFLICT(event_id) DO UPDATE SET customer_id=EXCLUDED.customer_id,
+          event_name=EXCLUDED.event_name,ts=EXCLUDED.ts,properties=EXCLUDED.properties""",events,page_size=10000)
     print(f"Đã tạo/cập nhật bộ demo thương mại: {len(customer_rows)} khách hàng, {len(order_rows)} đơn hàng, {len(sessions)} phiên, {len(events)} event.")
 
 

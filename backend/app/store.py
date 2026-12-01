@@ -28,9 +28,11 @@ from sqlalchemy import text
 
 from .db import engine
 from .embeddings import embed_product_id, embedding_status, rebuild_product_embeddings
-from .search import related_products as get_related_products, search_products as search_catalog
-from .assistant import answer_from_catalog
-from .multimodal import embed_image_bytes, image_embedding_status, embed_product_images, search_by_image_vector
+from .search import (related_products as get_related_products, search_products as search_catalog,
+    parse_commerce_intent, filter_ranked_products)
+from .assistant import answer_from_catalog, message_intent
+from .multimodal import (embed_image_bytes, image_embedding_status, embed_product_images,
+    search_by_image_vector, search_by_text_clip, fuse_product_rankings)
 from .schemas import (BannerWrite, BrandWrite, CategoryWrite, CouponWrite, CustomerLogin, CustomerRegister,
                       EventIn, OrderStatusUpdate, ProductImageUrlImport, ProductWrite, ReviewModeration)
 
@@ -57,6 +59,11 @@ templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 SECRET = __import__("os").getenv("JWT_SECRET", "dev-secret-change-me")
 COOKIE_SECURE = __import__("os").getenv("COOKIE_SECURE", "false").lower() == "true"
 COOKIE_AGE = 60 * 60 * 24 * 14
+
+
+def _secure_cookie(request: Request) -> bool:
+    forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower()
+    return COOKIE_SECURE or forwarded_proto == "https" or request.url.scheme == "https"
 ORDER_STATES = {"pending", "confirmed", "shipped", "completed", "cancelled"}
 PAYMENT_STATES = {"pending", "paid", "failed", "refunded"}
 ORDER_LABELS = {"pending":"Chờ xác nhận", "confirmed":"Đã xác nhận", "shipped":"Đang giao",
@@ -134,6 +141,25 @@ def _buyer_id(request: Request) -> str | None:
         return None
 
 
+def _staff_identity(request: Request) -> tuple[str, str] | None:
+    token = request.cookies.get("analytics_staff_session")
+    if not token:
+        return None
+    try:
+        payload = jwt.decode(token, SECRET, algorithms=["HS256"])
+        if payload.get("scope") != "staff":
+            return None
+        username = str(payload["sub"])
+    except (jwt.PyJWTError, ValueError, KeyError, TypeError):
+        return None
+    with engine.connect() as conn:
+        row = conn.execute(text("""SELECT u.role,u.active FROM app_users u
+          JOIN app_roles r ON r.name=u.role WHERE u.username=:u"""), {"u": username}).first()
+    if not row or not row[1]:
+        return None
+    return username, row[0]
+
+
 def _visitor(request: Request) -> tuple[str, str]:
     cached = getattr(request.state, "shop_visitor_pair", None)
     if cached:
@@ -153,7 +179,18 @@ def _visitor(request: Request) -> tuple[str, str]:
 def _track(anonymous_id: str, session_id: str, event_name: str,
            customer_id: str | None = None, properties: dict | None = None) -> None:
     now = datetime.now(timezone.utc)
+    properties=properties or {}
     with engine.begin() as conn:
+        if event_name == "purchase":
+            order_id=str(properties.get("order_id","")).strip()
+            exists=bool(order_id and conn.execute(text(
+              "SELECT 1 FROM commerce.orders WHERE order_id::text=:id AND status<>'cancelled'"),{"id":order_id}).first())
+            if not exists:
+                logging.getLogger("moc_market").warning("Skipped purchase analytics event without a valid commerce order")
+                return
+        if event_name == "search" and not str(properties.get("query","")).strip():
+            logging.getLogger("moc_market").warning("Skipped search analytics event without a query")
+            return
         conn.execute(text("""INSERT INTO analytics.identities(anonymous_id,customer_id,linked_at)
           VALUES (:a,:c,CASE WHEN :c IS NULL THEN NULL ELSE now() END)
           ON CONFLICT(anonymous_id) DO UPDATE SET customer_id=coalesce(EXCLUDED.customer_id,analytics.identities.customer_id),
@@ -167,7 +204,7 @@ def _track(anonymous_id: str, session_id: str, event_name: str,
         conn.execute(text("""INSERT INTO analytics.events(event_id,anonymous_id,customer_id,session_id,event_name,ts,properties)
           VALUES (:id,:a,:c,:s,:n,:t,CAST(:p AS jsonb)) ON CONFLICT(event_id) DO NOTHING"""),
           {"id":str(uuid4()),"a":anonymous_id,"c":customer_id,"s":session_id,"n":event_name,
-           "t":now,"p":json.dumps(properties or {})})
+           "t":now,"p":json.dumps(properties)})
 
 
 def _page(request: Request, template: str, context: dict | None = None, status_code: int = 200) -> HTMLResponse:
@@ -185,11 +222,22 @@ def _page(request: Request, template: str, context: dict | None = None, status_c
         nonce = secrets.token_urlsafe(32)
         signature = hmac.new(SECRET.encode(), nonce.encode(), hashlib.sha256).hexdigest()
         csrf_token = f"{nonce}.{signature}"
+    admin_portal_url = ""
+    if _staff_identity(request):
+        if (request.url.hostname or "").endswith(".trycloudflare.com"):
+            admin_portal_url = "/"
+        else:
+            admin_portal_url = os.getenv("ADMIN_PORTAL_URL", "").strip()
+        if not admin_portal_url and request.url.hostname in {"localhost", "127.0.0.1"}:
+            admin_portal_url = "http://localhost:8501/login"
+        if admin_portal_url and not admin_portal_url.endswith("/login"):
+            admin_portal_url = admin_portal_url.rstrip("/") + "/login"
     response = templates.TemplateResponse(request, template, {"request":request,"customer_id":customer_id,
-      "cart_count":_cart_count(request), "layout_categories":layout_categories,"csrf_token":csrf_token, **page_context}, status_code=status_code)
-    response.set_cookie("shop_visitor",anonymous_id,max_age=COOKIE_AGE,samesite="lax",httponly=False,secure=COOKIE_SECURE)
-    response.set_cookie("shop_session",session_id,max_age=1800,samesite="lax",httponly=True,secure=COOKIE_SECURE)
-    response.set_cookie("shop_csrf",csrf_token,max_age=COOKIE_AGE,samesite="lax",httponly=True,secure=COOKIE_SECURE,path="/shop")
+      "admin_portal_url":admin_portal_url,"cart_count":_cart_count(request),
+      "layout_categories":layout_categories,"csrf_token":csrf_token, **page_context}, status_code=status_code)
+    response.set_cookie("shop_visitor",anonymous_id,max_age=COOKIE_AGE,samesite="lax",httponly=False,secure=_secure_cookie(request))
+    response.set_cookie("shop_session",session_id,max_age=1800,samesite="lax",httponly=True,secure=_secure_cookie(request))
+    response.set_cookie("shop_csrf",csrf_token,max_age=COOKIE_AGE,samesite="lax",httponly=True,secure=_secure_cookie(request),path="/shop")
     return response
 
 
@@ -552,12 +600,14 @@ def shop_home(request: Request, category: str | None = None, q: str | None = Non
     q = q.strip()[:120] if q and q.strip() else None
     category = category.strip()[:100] if category and category.strip() else None
     brand = brand.strip()[:100] if brand and brand.strip() else None
+    search_query, intent_filters = parse_commerce_intent(q) if q else (None,{})
     with engine.connect() as conn:
         categories = conn.execute(text("SELECT category_id,name,slug,parent_id,icon,sort_order FROM commerce.categories WHERE active ORDER BY sort_order,name")).mappings().all()
         brands = conn.execute(text("SELECT name,slug FROM commerce.brands ORDER BY name")).mappings().all()
-        filters = {"category":category,"q":q,"brand":brand}
+        filters = {**intent_filters,"category":category or intent_filters.get("category"),"q":search_query,
+                   "brand":brand or intent_filters.get("brand")}
         if q:
-            search_result=search_catalog(q,filters,sort,page,page_size,mode=mode)
+            search_result=search_catalog(search_query,filters,sort,page,page_size,mode=mode)
             total=search_result.total
             page=search_result.page
             products=search_result.products
@@ -600,7 +650,11 @@ def shop_home(request: Request, category: str | None = None, q: str | None = Non
     if q and q.strip():
         aid,sid=_visitor(request);_track(aid,sid,"search",_buyer_id(request),
             {"has_query":True,"query":q,"mode":effective_search_mode,"result_count":total,
-             "used_fallback":search_used_fallback})
+             "used_fallback":search_used_fallback,
+             "filters":{key:value for key,value in filters.items() if key not in {"q","category","brand"} and value},
+             "category":filters.get("category"),"brand":filters.get("brand"),
+             "result_product_ids":[str(item["product_id"]) for item in products],
+             "result_positions":{str(item["product_id"]):index for index,item in enumerate(products,1)}})
     return _page(request,"home.html",{"products":products,"categories":categories,"brands":brands,
       "selected_category":category,"selected_category_name":selected_category_name,"selected_brand":brand,
       "search":q or "","sort":sort,"page":page,"pages":pages,"total_products":total,
@@ -652,14 +706,31 @@ def shop_suggest(request:Request,q:str=""):
 
 
 @router.post("/shop/api/assistant")
-async def shop_assistant(request:Request,question:str=Form(""),image:UploadFile|None=File(None)):
+async def shop_assistant(request:Request,question:str=Form(""),image:UploadFile|None=File(None),
+                         conversation:str=Form("[]",max_length=6000),
+                         context_product_ids:str=Form("[]",max_length=3000)):
     question=" ".join(question.split())[:400]
     image_search=image is not None and bool(image.filename)
     if not question and not image_search:
         raise HTTPException(422,"Hãy nhập câu hỏi hoặc chọn một ảnh sản phẩm.")
     if question and len(question)<2:
         raise HTTPException(422,"Câu hỏi cần ít nhất 2 ký tự.")
-    if image_search:
+    try:
+        raw_history=json.loads(conversation)
+    except (TypeError,ValueError):
+        raw_history=[]
+    history=[{"role":item["role"],"content":str(item["content"])[:400]}
+             for item in raw_history if isinstance(item,dict) and item.get("role") in {"user","assistant"}
+             and isinstance(item.get("content"),str)][-6:] if isinstance(raw_history,list) else []
+    intent=message_intent(question,image_search)
+    context_products=_assistant_context_products(context_product_ids)
+    for item in context_products:
+        item["_retrieval_source"]="conversation_context"
+    search_methods=[]
+    search_query, search_filters = parse_commerce_intent(question) if question else ("", {})
+    if intent=="conversation":
+        products=[]
+    elif image_search:
         content=await image.read(5*1024*1024+1)
         if len(content)>5*1024*1024:
             raise HTTPException(413,"Ảnh tìm kiếm tối đa 5 MB.")
@@ -678,19 +749,66 @@ async def shop_assistant(request:Request,question:str=Form(""),image:UploadFile|
             raise HTTPException(415,"Tệp tải lên không phải ảnh hợp lệ.") from exc
         try:
             vector=embed_image_bytes(content,{"image/jpeg":".jpg","image/png":".png","image/webp":".webp"}[ctype])
-            products=search_by_image_vector(vector,8)
+            image_rows=search_by_image_vector(vector,12)
+            search_methods.append("image-to-image")
         except Exception as exc:
             logging.getLogger(__name__).exception("Image search embedding/retrieval failed")
             raise HTTPException(503,"Chức năng tìm bằng ảnh chưa sẵn sàng. Hãy kiểm tra model CLIP và embedding gallery.") from exc
+        rankings=[(image_rows,1.2)]
+        if context_products:
+            rankings.append((context_products,0.65))
+        for item in image_rows: item["_retrieval_source"]="image"
+        if question:
+            text_result=search_catalog(search_query,filters=search_filters,sort="relevance",page=1,page_size=12,mode="hybrid")
+            search_methods.append("catalog-text")
+            text_rows=text_result.products
+            for item in text_rows: item["_retrieval_source"]="text"
+            rankings.append((text_rows,1.0))
+            try:
+                clip_rows=search_by_text_clip(search_query,12)
+                search_methods.append("text-to-image")
+                for item in clip_rows: item["_retrieval_source"]="text-image"
+                rankings.append((clip_rows,0.85))
+            except Exception:
+                logging.getLogger(__name__).info("CLIP text-to-image retrieval unavailable; keeping other search results",exc_info=True)
+        products=filter_ranked_products(fuse_product_rankings(*rankings,limit=24),search_filters)[:8]
     else:
-        result=search_catalog(question,sort="relevance",page=1,page_size=6,mode="hybrid")
-        products=result.products
-    answer,source=answer_from_catalog(question,products,image_search=image_search)
+        result=search_catalog(search_query,filters=search_filters,sort="relevance",page=1,page_size=12,mode="hybrid")
+        search_methods.append("catalog-text")
+        text_rows=result.products
+        for item in text_rows: item["_retrieval_source"]="text"
+        rankings=[(text_rows,1.0)]
+        if context_products:
+            rankings.append((context_products,0.65))
+        try:
+            clip_rows=search_by_text_clip(search_query,12)
+            search_methods.append("text-to-image")
+            for item in clip_rows: item["_retrieval_source"]="text-image"
+            rankings.append((clip_rows,0.85))
+        except Exception:
+            logging.getLogger(__name__).info("CLIP text-to-image retrieval unavailable; keeping catalog search results",exc_info=True)
+        products=filter_ranked_products(fuse_product_rankings(*rankings,limit=24),search_filters)[:6]
+    rag_products=products if products or search_filters else context_products
+    answer,source=answer_from_catalog(question,rag_products,image_search=image_search,conversation=history)
+    if search_filters and not products:
+        answer += " Hãy thử bỏ bớt điều kiện giá, màu sắc hoặc danh mục để mở rộng kết quả."
+    elif search_filters:
+        answer += " Mình đã áp dụng bộ lọc: " + ", ".join(f"{key}={value}" for key,value in search_filters.items()) + "."
+    event_query=question or "Tìm bằng ảnh"
+    aid,sid=_visitor(request)
+    search_type="multimodal" if image_search and question else "image" if image_search else "text"
+    _track(aid,sid,"assistant_message",_buyer_id(request),{"intent":intent,"search_type":search_type,
+      "turns_in_context":len(history)//2,"has_image":image_search,"query_length":len(question)})
+    if intent!="conversation":
+        _track(aid,sid,"search",_buyer_id(request),{"query":event_query,"mode":"assistant_"+search_type,
+          "search_type":search_type,"result_count":len(products),"retrieval_sources":search_methods,
+          "filters":search_filters,"result_product_ids":[item["product_id"] for item in products]})
     public=[{key:item.get(key) for key in ("product_id","name","slug","price","stock","short_description",
-        "category","brand","image_url","matched_image","similarity","rating_avg","rating_count")}
+        "category","brand","image_url","matched_image","similarity","rating_avg","rating_count","retrieval_sources")}
         for item in products]
-    return {"answer":answer,"products":public,"source":source,
-            "search_type":"image" if image_search else "text"}
+    return {"answer":answer,"products":public,"source":source,"intent":intent,"applied_filters":search_filters,
+            "search_type":search_type,
+            "search_methods":search_methods}
 
 
 @router.get("/shop/products/{slug}",response_class=HTMLResponse,include_in_schema=False)
@@ -734,8 +852,8 @@ def product_page(request:Request,slug:str,notice:str|None=None,ref:str|None=None
              "stock":"Tồn kho không đủ cho số lượng bạn chọn. Giỏ hàng chưa thay đổi."}
     aid,sid=_visitor(request)
     event={"product_id":product["product_id"],"slug":slug}
-    if ref=="search" and q:
-        event.update({"ref":"search","query":q[:120],"position":pos,"mode":mode})
+    if ref in {"search","assistant"} and q:
+        event.update({"ref":ref,"query":q[:120],"position":pos,"mode":mode})
     _track(aid,sid,"view_product",_buyer_id(request),event)
     related=get_related_products(product["product_id"],product.get("category_slug"),4)
     return _page(request,"product.html",{"product":product,"reviews":reviews,"notice":notices.get(notice),
@@ -759,7 +877,7 @@ def cart_add(request:Request,product_id:str,quantity:int=Form(1)):
           ON CONFLICT(cart_id,product_id) DO UPDATE SET quantity=commerce.cart_items.quantity+EXCLUDED.quantity"""),
           {"c":cart,"p":product_id,"q":quantity})
     aid,sid=_visitor(request);_track(aid,sid,"add_to_cart",customer,{"product_id":product_id,"quantity":quantity})
-    response=RedirectResponse("/shop/cart",status_code=303);response.set_cookie("shop_visitor",aid,max_age=COOKIE_AGE,samesite="lax",secure=COOKIE_SECURE)
+    response=RedirectResponse("/shop/cart",status_code=303);response.set_cookie("shop_visitor",aid,max_age=COOKIE_AGE,samesite="lax",secure=_secure_cookie(request))
     return response
 
 
@@ -831,8 +949,8 @@ def register(request:Request,email:str=Form(...),password:str=Form(...),full_nam
     if not created: return _page(request,"account.html",{"mode":"register","error":"Email đã được sử dụng."},409)
     token=jwt.encode({"sub":customer,"scope":"buyer","exp":datetime.now(timezone.utc)+timedelta(days=14)},SECRET,algorithm="HS256")
     _track(aid,_visitor(request)[1],"sign_up",customer)
-    response=RedirectResponse("/shop",status_code=303);response.set_cookie("buyer_token",token,max_age=COOKIE_AGE,httponly=True,samesite="lax",secure=COOKIE_SECURE)
-    response.set_cookie("shop_visitor",aid,max_age=COOKIE_AGE,samesite="lax",secure=COOKIE_SECURE)
+    response=RedirectResponse("/shop",status_code=303);response.set_cookie("buyer_token",token,max_age=COOKIE_AGE,httponly=True,samesite="lax",secure=_secure_cookie(request))
+    response.set_cookie("shop_visitor",aid,max_age=COOKIE_AGE,samesite="lax",secure=_secure_cookie(request))
     return response
 
 
@@ -843,23 +961,37 @@ def login_page(request:Request,next:str="/shop"): return _page(request,"account.
 @router.post("/shop/login",include_in_schema=False)
 def login(request:Request,email:str=Form(...),password:str=Form(...),next:str=Form("/shop")):
     email=email.strip().lower();email_key=_auth_key(email);ip_key=_auth_ip(request)
-    limited=False;row=None;authenticated=False
+    limited=False;row=None;authenticated=False;staff_row=None;staff_authenticated=False
     with engine.begin() as conn:
         limited=_auth_rate_limited(conn,"login",email_key,ip_key)
         if not limited:
             row=conn.execute(text("SELECT customer_id::text,password_hash,active FROM commerce.customers WHERE email=:e"),{"e":email}).first()
             authenticated=bool(row and row[2] and _password_ok(password,row[1]))
-            _record_auth_attempt(conn,"login",email_key,ip_key,authenticated)
+            if not authenticated:
+                staff_row=conn.execute(text("SELECT u.role,u.password_hash,u.active FROM app_users u JOIN app_roles r ON r.name=u.role WHERE u.username=:u"),{"u":email}).first()
+                staff_authenticated=bool(staff_row and staff_row[2] and _password_ok(password,staff_row[1]))
+            _record_auth_attempt(conn,"login",email_key,ip_key,authenticated or staff_authenticated)
     if limited: return _auth_limited_response(request,"login",LOGIN_WINDOW_MINUTES*60,next)
+    target=next if next.startswith("/shop") else "/shop"
+    if staff_authenticated:
+        exp=datetime.now(timezone.utc)+timedelta(hours=8)
+        token=jwt.encode({"sub":email,"role":staff_row[0],"scope":"staff","exp":exp},SECRET,algorithm="HS256")
+        with engine.begin() as conn:
+            conn.execute(text("INSERT INTO audit_logs(actor,action,target,result,ip) VALUES (:a,'login','storefront','success',:ip)"),
+                         {"a":email,"ip":request.client.host if request.client else None})
+        response=RedirectResponse(target,status_code=303)
+        response.set_cookie("analytics_staff_session",token,max_age=60*60*8,httponly=True,
+                            samesite="lax",secure=_secure_cookie(request),path="/")
+        response.delete_cookie("buyer_token",path="/")
+        return response
     if not authenticated:
         return _page(request,"account.html",{"mode":"login","error":"Email hoặc mật khẩu không đúng.","next":next},401)
     aid,sid=_visitor(request)
     with engine.begin() as conn: _merge_cart(conn,aid,row[0])
     _track(aid,sid,"login",row[0])
-    target=next if next.startswith("/shop") else "/shop"
     token=jwt.encode({"sub":row[0],"scope":"buyer","exp":datetime.now(timezone.utc)+timedelta(days=14)},SECRET,algorithm="HS256")
-    response=RedirectResponse(target,status_code=303);response.set_cookie("buyer_token",token,max_age=COOKIE_AGE,httponly=True,samesite="lax",secure=COOKIE_SECURE)
-    response.set_cookie("shop_visitor",aid,max_age=COOKIE_AGE,samesite="lax",secure=COOKIE_SECURE)
+    response=RedirectResponse(target,status_code=303);response.set_cookie("buyer_token",token,max_age=COOKIE_AGE,httponly=True,samesite="lax",secure=_secure_cookie(request))
+    response.set_cookie("shop_visitor",aid,max_age=COOKIE_AGE,samesite="lax",secure=_secure_cookie(request))
     return response
 
 
@@ -1098,14 +1230,43 @@ def cancel_my_order(request:Request,order_id:str):
 
 def _staff(request:Request,permission:str)->str:
     header=request.headers.get("authorization","")
-    if not header.lower().startswith("bearer "): raise HTTPException(401,"Cần đăng nhập quản trị")
-    try: payload=jwt.decode(header[7:],SECRET,algorithms=["HS256"]);username=payload["sub"]
+    token = header[7:] if header.lower().startswith("bearer ") else request.cookies.get("analytics_staff_session", "")
+    if not token: raise HTTPException(401,"Cần đăng nhập quản trị")
+    try:
+        payload=jwt.decode(token,SECRET,algorithms=["HS256"])
+        if request.cookies.get("analytics_staff_session") == token and payload.get("scope") != "staff":
+            raise HTTPException(401,"Phiên nhân viên không hợp lệ")
+        username=payload["sub"]
     except (jwt.PyJWTError,KeyError): raise HTTPException(401,"Token không hợp lệ")
     with engine.connect() as conn:
         row=conn.execute(text("""SELECT u.active,r.permissions FROM app_users u JOIN app_roles r ON r.name=u.role WHERE u.username=:u"""),{"u":username}).first()
     if not row or not row[0]: raise HTTPException(401,"Tài khoản quản trị không hoạt động")
     if permission not in row[1]: raise HTTPException(403,f"Thiếu quyền {permission}")
     return username
+
+
+def _assistant_context_products(raw_ids: str) -> list[dict]:
+    try:
+        parsed = json.loads(raw_ids)
+        if not isinstance(parsed, list):
+            return []
+        ids = list(dict.fromkeys(UUID(item) for item in parsed if isinstance(item, str)))[:8]
+    except (TypeError, ValueError, AttributeError, json.JSONDecodeError):
+        return []
+    if not ids:
+        return []
+    with engine.connect() as conn:
+        rows = conn.execute(text("""SELECT p.product_id::text AS product_id,p.name,p.slug,p.description,
+          p.short_description,p.price::float AS price,p.stock,p.specs,p.tags,p.rating_avg::float AS rating_avg,
+          p.rating_count,b.name AS brand,b.slug AS brand_slug,c.name AS category,c.slug AS category_slug,
+          (SELECT parent.slug FROM commerce.categories parent WHERE parent.category_id=c.parent_id) AS category_parent_slug,
+          coalesce((SELECT pi.url FROM commerce.product_images pi WHERE pi.product_id=p.product_id
+            ORDER BY pi.sort_order,pi.image_id LIMIT 1),p.image_url) AS image_url
+          FROM commerce.products p LEFT JOIN commerce.brands b USING(brand_id)
+          LEFT JOIN commerce.categories c USING(category_id)
+          WHERE p.active AND p.product_id=ANY(CAST(:ids AS uuid[]))
+          ORDER BY array_position(CAST(:ids AS uuid[]),p.product_id)"""), {"ids": ids}).mappings().all()
+    return [dict(row) for row in rows]
 
 
 def _slug(name:str)->str:

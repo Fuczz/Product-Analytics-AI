@@ -15,9 +15,10 @@ class CommerceAnalytics:
     def new_session(self):
         self.session_id=str(uuid.uuid4())
 
-    def track(self,event_name,properties=None,device="web",source=None):
+    def track(self,event_name,properties=None,device="web",source=None,schema_version=1):
         self.queue.append({"event_id":str(uuid.uuid4()),"anonymous_id":self.anonymous_id,
-          "session_id":self.session_id,"event_name":event_name,"ts":datetime.now(timezone.utc).isoformat(),
+          "session_id":self.session_id,"event_name":event_name,"schema_version":schema_version,
+          "ts":datetime.now(timezone.utc).isoformat(),
           "properties":properties or {},"device":device,"source":source})
         if len(self.queue)>=self.flush_at:return self.flush()
 

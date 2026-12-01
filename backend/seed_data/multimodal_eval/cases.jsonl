@@ -1,0 +1,7 @@
+{"type":"text","query":"bình giữ nhiệt inox","relevant_slugs":["binh-giu-nhiet"]}
+{"type":"text","query":"sổ kế hoạch tuần","relevant_slugs":["so-ke-hoach-tuan"]}
+{"type":"text","query":"tai nghe không dây bluetooth","relevant_slugs":["tai-nghe-khong-day"]}
+{"type":"text","query":"đồ trang sức dưới 500k","relevant_slugs":["demo-tropical-earring-184"]}
+{"type":"text","query":"bình giữ nhiệt dưới 1.000đ","relevant_slugs":[],"expect_no_results":true}
+{"type":"image","image_url":"https://res.cloudinary.com/qveocttu/image/upload/v1795774035/moc-market/products/binh-giu-nhiet/source-b9fb125a71d23c5d8d00.jpg","relevant_slugs":["binh-giu-nhiet"],"sanity_only":true}
+{"type":"multimodal","image_url":"https://res.cloudinary.com/qveocttu/image/upload/v1795774035/moc-market/products/binh-giu-nhiet/source-b9fb125a71d23c5d8d00.jpg","query":"bình giữ nhiệt inox dưới 300k","relevant_slugs":["binh-giu-nhiet"],"sanity_only":true}
