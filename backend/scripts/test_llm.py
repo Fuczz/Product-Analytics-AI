@@ -1,21 +1,31 @@
-"""Make one configured local Ollama RAG call and assert the generated path was used."""
-import os
+"""Make one real LLM call (Gemini or local Ollama) and assert the generated path was used.
+
+Run in the API container:  docker compose exec api python -m scripts.test_llm
+Never prints the API key.
+"""
 import sys
 
-from app.ai import generate
+from app import ai, llm
 
 
 def main() -> int:
-    if not os.getenv("OLLAMA_BASE_URL"):
-        print("OLLAMA_BASE_URL is not configured; no local model request was sent.", file=sys.stderr)
+    chosen = llm.backend()
+    if chosen.provider == "none":
+        print("No LLM configured (set GEMINI_API_KEY, or LLM_PROVIDER=ollama with OLLAMA_BASE_URL); "
+              "no request was sent.", file=sys.stderr)
         return 2
-    result = generate(days=7)
-    if result.get("source") != "ollama_rag":
-        print("The request completed through rule-based fallback, not local Ollama RAG.", file=sys.stderr)
+    ai.clear_cache()
+    result = ai.generate(days=30)
+    expected = f"{chosen.provider}_rag"
+    if result.get("source") != expected:
+        print(f"The request fell back to rule-based instead of {expected} (model {chosen.model}). "
+              "Check the API logs for llm_request_failed.", file=sys.stderr)
         return 1
-    print("Local Ollama RAG call succeeded; source=ollama_rag")
+    print(f"LLM call succeeded; source={result['source']} model={result['model']}")
+    print("Numeric sentences removed:", result.get("llm_numeric_removed", 0))
     print("Summary:", result["summary"])
-    print("Bottleneck:", result["bottleneck"].get("from"), "→", result["bottleneck"].get("to"))
+    print("Bottleneck:", result["bottleneck"]["from"], "→", result["bottleneck"]["to"],
+          f"({result['bottleneck']['conv']:.1%})")
     return 0
 
 

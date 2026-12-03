@@ -40,15 +40,27 @@ def overview(days: int = 30) -> dict:
             "daily": daily.to_dict("records")}
 
 
-def funnel(days: int = 30, role: str | None = None) -> list[dict]:
-    del role  # customer funnels are session-based, so no user-role filter applies.
+DEMO_SOURCE = "demo_simulated"
+# Excludes sessions written by scripts/seed_demo_customers.py (scripted 100% checkout→purchase).
+_NOT_DEMO = """(NOT :exclude_demo OR NOT EXISTS (SELECT 1 FROM analytics.sessions ds
+      WHERE ds.session_id=e.session_id AND ds.source='demo_simulated'))"""
+
+
+def _funnel_pivot(days: int, exclude_demo: bool) -> pd.DataFrame:
+    """First timestamp of each funnel step per session (columns in FUNNEL_STEPS order)."""
     days = min(max(int(days), 1), 365)
-    df = q("""SELECT session_id, event_name, min(ts) AS ts FROM analytics.events
-      WHERE event_name = ANY(:steps) AND ts >= now() - make_interval(days => :d)
-      GROUP BY session_id,event_name""", steps=FUNNEL_STEPS, d=days)
+    df = q(f"""SELECT session_id, event_name, min(ts) AS ts FROM analytics.events e
+      WHERE event_name = ANY(:steps) AND ts >= now() - make_interval(days => :d) AND {_NOT_DEMO}
+      GROUP BY session_id,event_name""", steps=FUNNEL_STEPS, d=days, exclude_demo=bool(exclude_demo))
     if df.empty:
+        return pd.DataFrame(columns=FUNNEL_STEPS)
+    return df.pivot(index="session_id", columns="event_name", values="ts").reindex(columns=FUNNEL_STEPS)
+
+
+def funnel_from_pivot(pivot: pd.DataFrame) -> list[dict]:
+    """Strict, time-ordered funnel: a step counts only if it happens after the previous one."""
+    if pivot.empty:
         return []
-    pivot = df.pivot(index="session_id", columns="event_name", values="ts").reindex(columns=FUNNEL_STEPS)
     alive = pivot[FUNNEL_STEPS[0]].notna()
     out, first = [], None
     for i, step in enumerate(FUNNEL_STEPS):
@@ -61,6 +73,53 @@ def funnel(days: int = 30, role: str | None = None) -> list[dict]:
                     "users": n, "conv_from_prev": round(n / previous, 4) if previous else 0,
                     "conv_from_start": round(n / first, 4) if first else 0})
     return out
+
+
+def funnel_order_issues(pivot: pd.DataFrame) -> dict:
+    """Sessions where a later funnel step has an earlier timestamp than a previous step.
+
+    The strict funnel drops those sessions, so a high share skews conversion rates.
+    """
+    if pivot.empty:
+        return {"sessions_checked": 0, "out_of_order": 0, "rate": 0.0}
+    num = pivot.apply(lambda col: pd.to_datetime(col, utc=True).astype("int64").where(col.notna()))
+    checked = num.notna().sum(axis=1) >= 2
+    prev_max = num.cummax(axis=1).ffill(axis=1).shift(1, axis=1)
+    bad = (num < prev_max).any(axis=1) & checked
+    total = int(checked.sum())
+    return {"sessions_checked": total, "out_of_order": int(bad.sum()),
+            "rate": round(int(bad.sum()) / total, 4) if total else 0.0}
+
+
+def funnel(days: int = 30, role: str | None = None, exclude_demo: bool = False) -> list[dict]:
+    del role  # customer funnels are session-based, so no user-role filter applies.
+    return funnel_from_pivot(_funnel_pivot(days, exclude_demo))
+
+
+def funnel_with_quality(days: int = 30, exclude_demo: bool = False) -> tuple[list[dict], dict]:
+    pivot = _funnel_pivot(days, exclude_demo)
+    return funnel_from_pivot(pivot), funnel_order_issues(pivot)
+
+
+def device_breakdown(days: int = 30, exclude_demo: bool = False) -> list[dict]:
+    days = min(max(int(days), 1), 365)
+    df = q(f"""SELECT coalesce(nullif(s.device,''),'unknown') AS device,
+        count(DISTINCT e.session_id) AS sessions,
+        count(DISTINCT e.session_id) FILTER (WHERE e.event_name='purchase') AS purchase_sessions
+      FROM analytics.events e LEFT JOIN analytics.sessions s USING(session_id)
+      WHERE e.ts >= now() - make_interval(days => :d) AND {_NOT_DEMO}
+      GROUP BY 1 ORDER BY 2 DESC""", d=days, exclude_demo=bool(exclude_demo))
+    total = int(df["sessions"].sum()) if not df.empty else 0
+    return [{"device": str(r.device), "sessions": int(r.sessions), "share": round(r.sessions / total, 4) if total else 0,
+             "purchase_rate": round(r.purchase_sessions / r.sessions, 4) if r.sessions else 0}
+            for r in df.itertuples()]
+
+
+def demo_session_count(days: int = 30) -> int:
+    days = min(max(int(days), 1), 365)
+    return int(q("""SELECT count(DISTINCT e.session_id) AS n FROM analytics.events e
+      JOIN analytics.sessions s USING(session_id)
+      WHERE s.source='demo_simulated' AND e.ts >= now() - make_interval(days => :d)""", d=days).iloc[0]["n"])
 
 
 def retention(max_weeks: int = 8) -> dict:
@@ -132,9 +191,7 @@ def segments(k: int = 4, mode: str = "rfm") -> list[dict]:
           "customers": int(len(sub)), "users": int(len(sub)), "pct": round(len(sub) / len(df), 3),
           "avg_recency_days": round(float(profile.loc[cluster,"recency"]),1),
           "avg_orders": round(float(profile.loc[cluster,"frequency"]),1),
-          "avg_revenue": round(float(profile.loc[cluster,"monetary"]),2),
-          "avg_sessions": round(float(profile.loc[cluster,"frequency"]),1),
-          "avg_learning_actions": round(float(profile.loc[cluster,"monetary"]),2)})
+          "avg_revenue": round(float(profile.loc[cluster,"monetary"]),2)})
     return result
 
 
@@ -184,17 +241,48 @@ def search_insights(days: int = 30) -> dict:
     return {"total_searches":total,**summary,"top_queries":top,"by_mode":by_mode,"rising_queries":rising}
 
 
-def journey(top: int = 25) -> list[dict]:
-    top = min(max(int(top), 1), 100)
+JOURNEY_MODES = ("pairs", "steps")
+
+
+def journey(top: int = 25, mode: str = "pairs", depth: int = 5) -> list[dict]:
+    """Transitions between consecutive events in a session.
+
+    ``pairs`` (default, unchanged API): ``source``/``target`` are event names; the
+    graph can contain cycles (e.g. add_to_cart -> view_product -> add_to_cart).
+    ``steps``: nodes are prefixed with their position in the session
+    ("1 · page_view" -> "2 · view_product"), so every link moves forward one step
+    and the result is acyclic (a valid Sankey input). Only the first ``depth``
+    steps are kept.
+    """
+    if mode not in JOURNEY_MODES:
+        raise ValueError(f"mode must be one of {JOURNEY_MODES}")
     df = q("""SELECT session_id,event_name,ts FROM analytics.events
               ORDER BY session_id,ts,id""")
+    return journey_edges(df, top=top, mode=mode, depth=depth)
+
+
+def journey_edges(df: pd.DataFrame, top: int = 25, mode: str = "pairs", depth: int = 5) -> list[dict]:
+    """Pure transition counting over events already ordered by session and time."""
+    top = min(max(int(top), 1), 100)
+    depth = min(max(int(depth), 2), 10)
     if df.empty:
         return []
+    df = df[["session_id", "event_name"]].copy()
+    # Repeating the same event (refreshing a product page) is not a new journey step.
+    same_as_prev = df["event_name"].eq(df.groupby("session_id")["event_name"].shift())
+    df = df[~same_as_prev]
     df["next"] = df.groupby("session_id")["event_name"].shift(-1)
-    edges = (df.dropna(subset=["next"]).query("event_name != next")
-        .groupby(["event_name","next"]).size().reset_index(name="count")
-        .sort_values("count",ascending=False).head(top))
-    return edges.rename(columns={"event_name":"source","next":"target"}).to_dict("records")
+    if mode == "steps":
+        df["step"] = df.groupby("session_id").cumcount() + 1
+        df = df[df["step"] < depth]
+        df = df.assign(source=df["step"].astype(str) + " · " + df["event_name"],
+                       target=(df["step"] + 1).astype(str) + " · " + df["next"].fillna(""))
+    else:
+        df = df.rename(columns={"event_name": "source"}).assign(target=df["next"])
+    edges = (df.dropna(subset=["next"]).groupby(["source", "target"]).size()
+             .reset_index(name="count").sort_values(["count", "source", "target"], ascending=[False, True, True])
+             .head(top))
+    return edges[["source", "target", "count"]].to_dict("records")
 
 
 def check_alerts(z_thr: float = -2.0, drop_thr: float = 0.3) -> list[dict]:

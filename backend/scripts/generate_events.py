@@ -1,4 +1,14 @@
-"""Add deterministic commerce demo customers, orders and behavior events."""
+"""Add deterministic commerce demo customers, orders and behavior events.
+
+Usage (in the API container):
+    python -m scripts.generate_events                 # add/update the demo dataset
+    python -m scripts.generate_events --cleanup       # remove only sessions/events made by this script
+    python -m scripts.generate_events --reset         # cleanup, then generate again
+
+Session and event IDs are uuid5 values in this script's namespace, so cleanup can
+recognise exactly what it created and never touches storefront or other seed data.
+Demo customers/orders are upserted by stable IDs and are left in place.
+"""
 import argparse
 import hashlib
 import json
@@ -20,6 +30,32 @@ def uid(value: str) -> str:
     return str(uuid.uuid5(NAMESPACE, value))
 
 
+def connect():
+    return psycopg2.connect(os.getenv("DATABASE_URL", "postgresql://analytics:analytics@localhost:5432/analytics"))
+
+
+def cleanup(conn, chunk: int = 10_000) -> tuple[int, int]:
+    """Delete sessions/events whose IDs this script generates (uid("session:<n>")).
+
+    Session indices are contiguous from 0, so scan in chunks until a chunk matches
+    nothing. Events are deleted by session_id: those sessions only ever hold events
+    written by this script.
+    """
+    sessions_deleted = events_deleted = 0
+    start = 0
+    with conn, conn.cursor() as cur:
+        while True:
+            ids = [uid(f"session:{n}") for n in range(start, start + chunk)]
+            cur.execute("DELETE FROM analytics.events WHERE session_id = ANY(%s::uuid[])", (ids,))
+            events_deleted += cur.rowcount
+            cur.execute("DELETE FROM analytics.sessions WHERE session_id = ANY(%s::uuid[])", (ids,))
+            sessions_deleted += cur.rowcount
+            if cur.rowcount == 0:
+                break
+            start += chunk
+    return sessions_deleted, events_deleted
+
+
 def demo_password_hash() -> str:
     salt=bytes.fromhex("d1e3a52f7c914d27a6b0c475ef1249aa")
     derived=hashlib.pbkdf2_hmac("sha256",b"DemoPass123!",salt,310_000)
@@ -29,7 +65,7 @@ def demo_password_hash() -> str:
 def main(n_events: int, days: int):
     if n_events <= 0 or days < 8:
         raise ValueError("--events phải lớn hơn 0 và --days tối thiểu là 8 để kiểm tra cảnh báo")
-    conn = psycopg2.connect(os.getenv("DATABASE_URL", "postgresql://analytics:analytics@localhost:5432/analytics"))
+    conn = connect()
     with conn.cursor() as cur:
         cur.execute("SELECT product_id,name,price FROM commerce.products WHERE active ORDER BY created_at LIMIT 20")
         catalog = cur.fetchall()
@@ -88,6 +124,7 @@ def main(n_events: int, days: int):
             path += ["search"]
         device = str(rng.choice(["mobile", "desktop", "tablet"], p=[.66, .31, .03]))
         properties_last = {}
+        event_ts = ts
         for step_index, name in enumerate(path):
             if event_count >= n_events:
                 break
@@ -99,11 +136,16 @@ def main(n_events: int, days: int):
             else:
                 properties = {"source": str(rng.choice(["direct", "search", "social", "email"]))}
             eid = uid(f"event:{session_id}:{step_index}")
-            event_ts = ts + timedelta(seconds=step_index * int(rng.integers(20, 180)))
+            # Timestamps accumulate so every step happens after the previous one.
+            if step_index:
+                event_ts = event_ts + timedelta(seconds=int(rng.integers(20, 180)))
+            else:
+                event_ts = ts
             events.append((eid, anonymous_id, customer_id, session_id, name, event_ts, json.dumps(properties)))
             properties_last = properties
             event_count += 1
-        sessions.append((session_id, anonymous_id, customer_id, ts, ts + timedelta(minutes=int(rng.integers(1, 25))), device,
+        ended = event_ts + timedelta(seconds=int(rng.integers(10, 300)))
+        sessions.append((session_id, anonymous_id, customer_id, ts, ended, device,
                          str(rng.choice(["direct", "search", "social", "email"]))))
 
     with conn, conn.cursor() as cur:
@@ -129,5 +171,15 @@ if __name__ == "__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--events",type=int,default=100_000)
     parser.add_argument("--days",type=int,default=60)
+    parser.add_argument("--cleanup",action="store_true",help="chỉ xoá phiên/event do script này tạo rồi thoát")
+    parser.add_argument("--reset",action="store_true",help="xoá phiên/event do script này tạo rồi sinh lại")
     args=parser.parse_args()
-    main(args.events,args.days)
+    if args.cleanup or args.reset:
+        connection=connect()
+        try:
+            removed_sessions,removed_events=cleanup(connection)
+        finally:
+            connection.close()
+        print(f"Đã xoá {removed_sessions} phiên và {removed_events} event do generate_events tạo.")
+    if not args.cleanup:
+        main(args.events,args.days)
