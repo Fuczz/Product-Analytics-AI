@@ -27,6 +27,9 @@ SNAPSHOT = BACKEND / "seed_data" / "catalog.json"
 STATIC_PRODUCTS = BACKEND / "app" / "static" / "products"
 SOURCE_URL = "https://dummyjson.com/products?limit=0"
 RATE_DEFAULT = Decimal("25000")
+STARTER_IMAGES = {"tai-nghe-khong-day": "/static/headphones.svg",
+                  "binh-giu-nhiet": "/static/bottle.svg",
+                  "so-ke-hoach-tuan": "/static/planner.svg"}
 
 # (parent slug, Vietnamese parent label, icon, child label, short description)
 CATEGORY_MAP: dict[str, tuple[str, str, str, str, str]] = {
@@ -290,6 +293,9 @@ def seed(data: dict[str, Any], rate: Decimal) -> dict[str, int]:
         for order, (title, subtitle, product_slug, link_url) in enumerate(banners, start=1):
             image_url = conn.execute(text("SELECT image_url FROM commerce.products WHERE slug=:slug"),
                                      {"slug":product_slug}).scalar_one_or_none()
+            # Starter products from migration 001 have no image_url on a fresh DB until
+            # galleries are imported; use the same SVGs the storefront template shows.
+            image_url = image_url or STARTER_IMAGES.get(product_slug)
             if not image_url:
                 raise RuntimeError(f"Không tìm thấy ảnh banner cho sản phẩm {product_slug}")
             conn.execute(text("""INSERT INTO commerce.banners(title,subtitle,image_url,link_url,position,sort_order,active,starts_at,ends_at)

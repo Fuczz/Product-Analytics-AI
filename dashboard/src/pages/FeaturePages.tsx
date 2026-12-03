@@ -33,10 +33,43 @@ export function AlertsPage() {
  const {can}=useAuth(); const q=useQuery({queryKey:['alerts'],queryFn:api.alerts}); const run=async()=>{await api.checkAlerts();q.refetch();};
  return <><Header title="Cảnh báo thương mại" desc="Phát hiện sụt giảm bất thường về khách truy cập, xem sản phẩm, thêm giỏ và đặt hàng."/><section className="panel"><div className="panel-heading"><div><h3>Cảnh báo gần đây</h3><p>{q.data?.length??0} bản ghi</p></div>{can('alerts:run')&&<button className="button primary" onClick={run}>Kiểm tra ngay</button>}</div><QueryState query={q} empty={!q.data?.length}>{q.data&&<div className="table-wrap"><table><thead><tr><th>Thời gian</th><th>Chỉ số</th><th>Giá trị</th><th>Baseline</th><th>Z-score</th><th>Thông điệp</th></tr></thead><tbody>{q.data.map((a,i)=><tr key={i}><td>{a.created_at}</td><td><span className="status-pill danger">{a.metric}</span></td><td>{a.value}</td><td>{a.baseline}</td><td>{a.zscore}</td><td>{a.message}</td></tr>)}</tbody></table></div>}</QueryState></section></>;
 }
+const STEP_OPTIONS:[string,string][]=[['','Tự chọn điểm nghẽn'],['view_product','Xem sản phẩm'],['add_to_cart','Thêm vào giỏ'],['begin_checkout','Bắt đầu thanh toán'],['purchase','Đặt hàng']];
+const pct=(v:number,d=1)=>`${(v*100).toLocaleString('vi-VN',{minimumFractionDigits:d,maximumFractionDigits:d})}%`;
+const num=(v:number)=>v.toLocaleString('vi-VN');
+function download(name:string,body:string,type:string){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([body],{type}));a.download=name;a.click();URL.revokeObjectURL(a.href);}
+function SourceBadge({source,model,cached}:{source:string;model?:string|null;cached?:boolean}){const llm=source==='gemini_rag'||source==='ollama_rag';const label=source==='gemini_rag'?'Gemini':source==='ollama_rag'?'Ollama':'Rule-based';return <span className={`source-badge ${llm?'llm':''}`}>Nguồn: {label}{model?` · ${model}`:''}{cached?' · cache':''}</span>;}
+function Caveats({items}:{items?:string[]}){if(!items?.length)return null;return <div className="caveat-box"><b>Lưu ý dữ liệu</b><ul>{items.map(x=><li key={x}>{x}</li>)}</ul></div>;}
+function BriefView({result}:{result:any}){
+ const b=result.ab_brief;if(!b)return <div className="state-card">Chưa đủ dữ liệu hành vi để tạo brief.</div>;
+ return <div className="brief">
+  <h2>{b.title}</h2>
+  <div className="brief-grid"><div><h3>Vấn đề</h3><p>{b.problem}</p></div><div><h3>Giả thuyết</h3><p>{b.hypothesis}</p></div></div>
+  <h3>Biến thể</h3><div className="table-wrap"><table><thead><tr><th>Nhóm</th><th>Trải nghiệm</th></tr></thead><tbody>{Object.entries(b.variants??{}).map(([k,v])=><tr key={k}><td><b>{k}</b></td><td>{String(v)}</td></tr>)}</tbody></table></div>
+  <div className="brief-grid three"><div><h3>Chỉ số chính</h3><p>{b.primary_metric}</p></div><div><h3>Chỉ số phụ</h3><ul>{b.secondary_metrics?.map((x:string)=><li key={x}>{x}</li>)}</ul></div><div><h3>Chỉ số bảo vệ</h3><ul>{b.guardrail_metrics?.map((x:string)=><li key={x}>{x}</li>)}</ul></div></div>
+  <h3>Cỡ mẫu và thời gian</h3>
+  <div className="brief-stats"><div><small>Baseline</small><strong>{pct(b.baseline)}</strong></div><div><small>MDE</small><strong>+{pct(b.mde_relative,0)}</strong><small>{(b.mde_abs*100).toLocaleString('vi-VN',{maximumFractionDigits:1})} điểm % tuyệt đối</small></div><div><small>Mẫu mỗi nhóm</small><strong>{num(b.sample_per_group)}</strong><small>Tổng {num(b.total_sample)} phiên</small></div><div><small>Thời gian</small><strong>{b.duration_days} ngày</strong><small>Lưu lượng cần {b.days_needed} ngày</small></div></div>
+  <p className="muted-note">Nhóm mục tiêu: {b.target_segment}. Giả định: α = {b.assumptions?.alpha}, power = {b.assumptions?.power}; {b.assumptions?.test}; {b.assumptions?.formula}. {b.assumptions?.duration_rule}.</p>
+  <h3>Tiêu chí thành công</h3><p>{b.success_criteria}</p>
+  <h3>Rủi ro</h3><ul>{b.risks?.map((x:string)=><li key={x}>{x}</li>)}</ul>
+  <Caveats items={result.data_caveats}/>
+  <div className="brief-actions"><button className="button secondary" onClick={()=>download('commerce-ab-brief.json',JSON.stringify(b,null,2),'application/json')}>Tải brief JSON</button><button className="button secondary" onClick={()=>download('commerce-ab-brief.md',result.markdown??'','text/markdown')}>Tải Markdown</button></div>
+ </div>;
+}
 export function AIPage({briefOnly=false}:{briefOnly?:boolean}) {
- const {days}=useOutletContext<Ctx>();const [step,setStep]=useState('');const [result,setResult]=useState<any>(null);const [error,setError]=useState('');const [busy,setBusy]=useState(false);
- const generate=async()=>{setBusy(true);setError('');try{setResult(briefOnly?await api.brief(days,step||undefined):await api.insight(days));}catch(e){setError(e instanceof Error?e.message:'Không thể tạo insight.');}finally{setBusy(false);}};
- const title=briefOnly?'Brief A/B':'AI Insight';return <><Header title={title} desc={briefOnly?'Tạo đề xuất thử nghiệm từ điểm nghẽn trong hành trình mua hàng.':'Tóm tắt hành vi khách hàng, điểm nghẽn mua sắm và giả thuyết cải thiện.'}/><section className="panel"><div className="filter-row"><label>Bước cần tối ưu<select value={step} onChange={e=>setStep(e.target.value)}><option value="">Tự chọn điểm nghẽn</option><option value="view_product">Xem sản phẩm</option><option value="add_to_cart">Thêm vào giỏ</option><option value="begin_checkout">Bắt đầu thanh toán</option><option value="purchase">Đặt hàng</option></select></label><button className="button primary" onClick={generate} disabled={busy}>{busy?'Đang tạo…':briefOnly?'Sinh brief A/B':'Tạo insight'}</button></div>{error&&<div className="inline-error">{error}</div>}{result&&<div className="result-card"><div className="eyebrow">NGUỒN: {result.source}</div>{briefOnly?<><h2>{result.ab_brief?.title??'Chưa đủ dữ liệu'}</h2><pre>{JSON.stringify(result.ab_brief,null,2)}</pre><button className="button secondary" onClick={()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(result.ab_brief,null,2)],{type:'application/json'}));a.download='commerce-ab-brief.json';a.click();}}>Tải brief JSON</button></>:<><h2>Điểm nghẽn</h2><p>{result.summary}</p><h3>Giả thuyết</h3><ul>{result.hypotheses?.map((x:string)=><li key={x}>{x}</li>)}</ul></>}</div>}</section></>;
+ const {days}=useOutletContext<Ctx>();const [step,setStep]=useState('');const [mde,setMde]=useState('10');const [result,setResult]=useState<any>(null);const [error,setError]=useState('');const [busy,setBusy]=useState(false);
+ const mdeValue=Number(mde)/100;const mdeValid=Number.isFinite(mdeValue)&&mdeValue>=.01&&mdeValue<=1;
+ const generate=async()=>{if(!mdeValid){setError('MDE phải từ 1% đến 100%.');return;}setBusy(true);setError('');try{setResult(briefOnly?await api.brief(days,step||undefined,mdeValue):await api.insight(days,step||undefined,mdeValue));}catch(e){setError(e instanceof Error?e.message:'Không thể tạo insight.');}finally{setBusy(false);}};
+ const title=briefOnly?'Brief A/B':'AI Insight';
+ return <><Header title={title} desc={briefOnly?'Tạo đề xuất thử nghiệm từ điểm nghẽn trong hành trình mua hàng.':'Tóm tắt hành vi khách hàng, điểm nghẽn mua sắm và giả thuyết cải thiện.'}/><section className="panel">
+  <div className="filter-row"><div className="ai-controls"><label>Bước cần tối ưu<select value={step} onChange={e=>setStep(e.target.value)}>{STEP_OPTIONS.map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label><label>MDE tương đối (%)<input className="text-input mde-input" type="number" min={1} max={100} step={1} value={mde} onChange={e=>setMde(e.target.value)} title="Mức cải thiện tối thiểu muốn phát hiện, tính theo % của baseline. Sàn 2 điểm % tuyệt đối."/></label></div><button className="button primary" onClick={generate} disabled={busy}>{busy?'Đang tạo…':briefOnly?'Sinh brief A/B':'Tạo insight'}</button></div>
+  {error&&<div className="inline-error">{error}</div>}
+  {result&&<div className="result-card"><SourceBadge source={result.source} model={result.model} cached={result.cached}/>{briefOnly?<BriefView result={result}/>:<>
+   <h2>Điểm nghẽn</h2><p>{result.summary}</p>
+   {result.bottleneck&&<div className="brief-stats"><div><small>{result.bottleneck.from} → {result.bottleneck.to}</small><strong>{pct(result.bottleneck.conv)}</strong></div><div><small>Phiên không đi tiếp</small><strong>{num(result.bottleneck.sessions_lost)}</strong></div></div>}
+   <h3>Giả thuyết</h3><ul>{result.hypotheses?.map((x:string)=><li key={x}>{x}</li>)}</ul>
+   {result.search_recommendation&&<><h3>Tìm kiếm</h3><p>{result.search_recommendation}</p></>}
+   <Caveats items={result.data_caveats}/></>}</div>}
+ </section></>;
 }
 export function UsersPage() {
   const q=useQuery({queryKey:['admin-users'],queryFn:api.users});const rq=useQuery({queryKey:['admin-roles'],queryFn:api.roles});const [username,setUsername]=useState('');const [password,setPassword]=useState('');const [role,setRole]=useState('product');const [message,setMessage]=useState('');const [error,setError]=useState('');

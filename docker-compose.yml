@@ -40,6 +40,9 @@ services:
       EMBEDDING_DIM: ${EMBEDDING_DIM:-384}
       EMBEDDING_CACHE_DIR: /root/.cache/fastembed
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      LLM_PROVIDER: ${LLM_PROVIDER:-}
+      AI_INSIGHT_PROVIDER: ${AI_INSIGHT_PROVIDER:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
       CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-}
       CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-}
       CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-}
@@ -62,6 +65,16 @@ services:
         VITE_API_URL: http://localhost:8000
     depends_on: [api]
     ports: ["8501:80"]
+
+  # Streamlit admin being migrated from the React app above; runs side by side until it reaches parity.
+  admin-streamlit:
+    build: ./admin_streamlit
+    environment:
+      API_URL: http://api:8000
+      PUBLIC_API_URL: http://localhost:8000
+    depends_on:
+      api: { condition: service_healthy }
+    ports: ["8502:8502"]
 
   analytics-dashboard:
     build: ./backend
