@@ -8,7 +8,7 @@ Chạy `docker compose --profile public-preview up -d --build` để bật Cloud
 
 Dash analytics được proxy qua cùng tunnel tại `/analytics/` (cùng HTTP Basic Auth đã cấu hình cho Dash). Đường dẫn dashboard nội bộ là `http://localhost:8051/`; qua public preview dùng `https://<quick-tunnel-host>/analytics/`. Quick Tunnel là URL tạm thời, không phải production URL ổn định.
 
-Streamlit admin có tunnel riêng (`cloudflared-admin-preview`) vì Streamlit cần một host riêng cho WebSocket. Lấy hai URL tạm bằng `docker compose logs cloudflared-preview cloudflared-admin-preview | grep trycloudflare.com`.
+Streamlit admin có tunnel riêng (`cloudflared-admin-preview`) vì Streamlit cần một host riêng cho WebSocket. Trên Windows, chạy `powershell -ExecutionPolicy Bypass -File deploy/preview-urls.ps1`: script bật preview, in các URL tạm và ghi `PUBLIC_API_URL` vào `.env` để nút "Site bán hàng" của Streamlit trỏ tới cửa hàng công khai. Chạy lại khi tunnel khởi động lại (URL đổi); khi dừng preview, xóa dòng `PUBLIC_API_URL` trong `.env`.
 ## Khuyến nghị cấu hình
 
 - OCI Always Free A1 có thể cấp tối đa tổng 2 OCPU và 12 GB RAM. Cấu hình này đủ để demo stack với Ollama 3B chạy CPU, nhưng inference và tính embedding sẽ chậm; không backfill vector đồng thời với tác vụ tải cao.

@@ -75,7 +75,7 @@ services:
     build: ./admin_streamlit
     environment:
       API_URL: http://api:8000
-      PUBLIC_API_URL: http://localhost:8000
+      PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:8000}
     depends_on:
       api: { condition: service_healthy }
     ports: ["8502:8502"]
