@@ -64,6 +64,14 @@ services:
     expose: ["80"]
     restart: unless-stopped
 
+  admin-streamlit:
+    environment:
+      API_URL: http://api:8000
+      PUBLIC_API_URL: https://${DOMAIN:?set DOMAIN}
+    ports: !reset []
+    expose: ["8502"]
+    restart: unless-stopped
+
   analytics-dashboard:
     environment:
       APP_ENV: production
@@ -86,6 +94,7 @@ services:
       DOMAIN: ${DOMAIN:?set DOMAIN}
       ADMIN_DOMAIN: ${ADMIN_DOMAIN:?set ADMIN_DOMAIN}
       ANALYTICS_DOMAIN: ${ANALYTICS_DOMAIN:?set ANALYTICS_DOMAIN}
+      STREAMLIT_DOMAIN: ${STREAMLIT_DOMAIN:?set STREAMLIT_DOMAIN}
     ports:
       - "80:80"
       - "443:443"
@@ -98,6 +107,7 @@ services:
       api: { condition: service_started }
       dashboard: { condition: service_started }
       analytics-dashboard: { condition: service_started }
+      admin-streamlit: { condition: service_started }
     restart: unless-stopped
 
 volumes:

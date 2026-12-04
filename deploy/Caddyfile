@@ -8,6 +8,12 @@
 	reverse_proxy dashboard:80
 }
 
+{$STREAMLIT_DOMAIN} {
+	encode zstd gzip
+	# Streamlit admin; reverse_proxy forwards its WebSocket (/_stcore/stream) as-is.
+	reverse_proxy admin-streamlit:8502
+}
+
 {$ANALYTICS_DOMAIN} {
 	encode zstd gzip
 	reverse_proxy analytics-dashboard:8050

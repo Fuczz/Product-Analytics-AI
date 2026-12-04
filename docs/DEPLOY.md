@@ -7,18 +7,20 @@ Production profile có thể chạy trên OCI Ampere A1 Always Free và dùng c�
 Chạy `docker compose --profile public-preview up -d --build` để bật Cloudflare Quick Tunnel. Cùng một host phục vụ storefront ở `/shop`, React admin ở `/login` và API qua `/api`; proxy giữ cookie staff giữa hai giao diện. Tunnel cấp URL tạm và có thể đổi khi container khởi động lại. Không dùng Quick Tunnel với dữ liệu hoặc tài khoản production; trước khi dùng thật hãy đặt mật khẩu admin mạnh và dùng profile production với domain HTTPS riêng.
 
 Dash analytics được proxy qua cùng tunnel tại `/analytics/` (cùng HTTP Basic Auth đã cấu hình cho Dash). Đường dẫn dashboard nội bộ là `http://localhost:8051/`; qua public preview dùng `https://<quick-tunnel-host>/analytics/`. Quick Tunnel là URL tạm thời, không phải production URL ổn định.
+
+Streamlit admin có tunnel riêng (`cloudflared-admin-preview`) vì Streamlit cần một host riêng cho WebSocket. Lấy hai URL tạm bằng `docker compose logs cloudflared-preview cloudflared-admin-preview | grep trycloudflare.com`.
 ## Khuyến nghị cấu hình
 
 - OCI Always Free A1 có thể cấp tối đa tổng 2 OCPU và 12 GB RAM. Cấu hình này đủ để demo stack với Ollama 3B chạy CPU, nhưng inference và tính embedding sẽ chậm; không backfill vector đồng thời với tác vụ tải cao.
 - Nếu có máy Linux ARM64 khác, nên dùng ít nhất 2 vCPU, 8 GB RAM; 4 vCPU sẽ phù hợp hơn khi vừa chạy FastEmbed, Dash, API và Ollama.
 - Dùng PostgreSQL volume riêng, ổ đĩa có backup ngoài VPS. Không mở port 5432 công khai.
-- Mở inbound TCP 80/443 và UDP 443 (HTTP/3 tùy chọn); DNS A/AAAA cho `DOMAIN`, `ADMIN_DOMAIN`, `ANALYTICS_DOMAIN` trỏ về IP VPS.
+- Mở inbound TCP 80/443 và UDP 443 (HTTP/3 tùy chọn); DNS A/AAAA cho `DOMAIN`, `ADMIN_DOMAIN`, `ANALYTICS_DOMAIN`, `STREAMLIT_DOMAIN` trỏ về IP VPS.
 
 ## Cài đặt và secrets
 
 1. Tạo Ubuntu ARM64 VM trên OCI, gán public IPv4 tĩnh, cài Docker Engine + Compose plugin, clone repository và vào thư mục dự án. Giới hạn tài nguyên trong Always Free: tối đa 2 OCPU/12 GB RAM.
-2. Tạo ba hostname DuckDNS, cùng trỏ về IPv4 VM: một hostname cho buyer/API, một cho admin, một cho analytics. Mở TCP 80/443 trong OCI Security List/NSG và firewall của VM; không mở PostgreSQL 5432 hoặc Ollama 11434 ra Internet.
-3. Copy `.env.prod.example` thành `.env.prod`; thay ba domain DuckDNS và tạo secrets riêng. Không commit file `.env.prod`.
+2. Tạo bốn hostname DuckDNS, cùng trỏ về IPv4 VM: một cho buyer/API, một cho React admin, một cho Streamlit admin, một cho analytics. Mở TCP 80/443 trong OCI Security List/NSG và firewall của VM; không mở PostgreSQL 5432 hoặc Ollama 11434 ra Internet.
+3. Copy `.env.prod.example` thành `.env.prod`; thay bốn domain DuckDNS và tạo secrets riêng. Không commit file `.env.prod`.
 4. `POSTGRES_PASSWORD` phải là chuỗi URL-safe chỉ gồm chữ/số để connection string không bị sai. Tạo `JWT_SECRET`, `WRITE_KEY`, `DASH_SECRET_KEY` bằng bộ sinh mật khẩu ngẫu nhiên, mỗi giá trị tối thiểu 32 ký tự và khác nhau. Đặt password Dash/admin tối thiểu 12 ký tự. Không dùng lại tài khoản demo.
 5. Ollama dùng private network trong Compose, không mở port công khai. File mẫu trỏ `OLLAMA_BASE_URL` tới `http://ollama:11434`; bật profile `local-ai` khi khởi động. `AI_INSIGHT_PROVIDER=ollama` là mặc định. Có thể chọn `gemini` và đặt `GEMINI_API_KEY` để dùng Gemini cho insight analytics; chỉ context số liệu tổng hợp được gửi đi, không gửi danh sách khách hoặc event thô. Đọc chính sách lưu trữ dữ liệu của nhà cung cấp trước khi bật trên dữ liệu thật.
 6. MoMo/VNPay có thể để trống khi chưa nghiệm thu thanh toán; cửa hàng vẫn hỗ trợ COD. Không đưa thông tin sandbox hoặc production vào source control.
@@ -31,7 +33,7 @@ docker compose --profile local-ai --env-file .env.prod -f docker-compose.yml -f 
 docker compose --profile local-ai --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml exec api python -m scripts.test_llm
 ```
 
-Caddy lấy chứng chỉ TLS tự động sau khi DNS trỏ đúng và port 80/443 có thể truy cập. Site buyer/API ở `https://DOMAIN`, dashboard ở `https://ADMIN_DOMAIN`, Dash ở `https://ANALYTICS_DOMAIN`. Chờ `docker compose ... ps` báo DB/API healthy trước bước tiếp.
+Caddy lấy chứng chỉ TLS tự động sau khi DNS trỏ đúng và port 80/443 có thể truy cập. Site buyer/API ở `https://DOMAIN`, React admin ở `https://ADMIN_DOMAIN`, Streamlit admin ở `https://STREAMLIT_DOMAIN`, Dash ở `https://ANALYTICS_DOMAIN`. Chờ `docker compose ... ps` báo DB/API healthy trước bước tiếp.
 
 ## Dữ liệu lần đầu
 

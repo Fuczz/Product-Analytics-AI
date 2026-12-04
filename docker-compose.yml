@@ -132,6 +132,14 @@ services:
     depends_on: [public-preview-gateway]
     restart: unless-stopped
 
+  # Second temporary URL for the Streamlit admin (it needs its own host for WebSockets).
+  cloudflared-admin-preview:
+    image: cloudflare/cloudflared:latest
+    profiles: ["public-preview"]
+    command: ["tunnel", "--no-autoupdate", "--url", "http://admin-streamlit:8502"]
+    depends_on: [admin-streamlit]
+    restart: unless-stopped
+
 volumes:
   pgdata:
   embedding_cache:
