@@ -242,7 +242,11 @@ def run() -> None:
                 "conversation":json.dumps([{"role":"user","content":"bình giữ nhiệt inox"},
                     {"role":"assistant","content":assistant_data.get("answer","")}]),"csrf_token":csrf_token})
             greeting_data=greeting.json() if greeting.status_code==200 else {}
-            check(greeting.status_code==200 and "Mộc Market" in greeting_data.get("answer","") and
+            greeting_answer=greeting_data.get("answer","").strip()
+            # The fixed database reply names the shop; Ollama wording varies, so only require a reply.
+            greeting_worded=("Mộc Market" in greeting_answer if greeting_data.get("source")!="ollama_rag"
+                             else bool(greeting_answer))
+            check(greeting.status_code==200 and greeting_data.get("intent")=="conversation" and greeting_worded and
                   greeting_data.get("products")==[],"Chatbox handles greetings as a sales conversation, not a search")
 
             detail = client.get(f"/shop/products/{slug}")
