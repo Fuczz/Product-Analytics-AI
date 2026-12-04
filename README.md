@@ -1,6 +1,6 @@
 # Mộc Market — Commerce Product Analytics
 
-Website bán hàng mẫu và hệ thống phân tích hành vi thương mại điện tử. FastAPI phục vụ REST API, tracking và cửa hàng server-rendered bằng Jinja2; PostgreSQL lưu dữ liệu giao dịch và sự kiện; Dash + Plotly hiển thị phân tích hành vi; React admin phục vụ quản lý tài khoản, phân quyền, sản phẩm và đơn hàng. Mỗi phần có một vai trò riêng, không dùng React thay cho dashboard phân tích trong yêu cầu.
+Website bán hàng mẫu và hệ thống phân tích hành vi thương mại điện tử. FastAPI phục vụ REST API, tracking và cửa hàng server-rendered bằng Jinja2; PostgreSQL lưu dữ liệu giao dịch và sự kiện; Dash + Plotly hiển thị phân tích hành vi; Streamlit admin là cổng quản trị chính (phân tích, AI insight, brief A/B, tài khoản và phân quyền); React admin cũ vẫn chạy song song cho quản lý sản phẩm và đơn hàng.
 
 Storefront có trợ lý catalog: tìm bằng văn bản, tìm sản phẩm tương tự từ ảnh, và kết hợp cả chữ lẫn ảnh qua CLIP/pgvector. Kết quả văn bản catalog và CLIP được hợp nhất theo thứ hạng; Ollama local tùy chọn diễn đạt câu trả lời dựa trên catalog đã truy xuất. Nếu Ollama tắt, chatbox trả câu mẫu gắn với dữ liệu tìm được, không gọi API AI bên ngoài. Xem `docs/VECTOR_SEARCH.md` để backfill image embeddings và cấu hình Ollama.
 
@@ -50,14 +50,14 @@ Lệnh này có thể chạy lặp mà không nhân đôi bản ghi. Tài khoả
 Mở các trang:
 
 - Cửa hàng: http://localhost:8000/shop
-- Admin (RBAC, sản phẩm, đơn hàng): http://localhost:8501
+- Admin React cũ (sản phẩm, đơn hàng): http://localhost:8501
 - Product Analytics (Dash + Plotly): http://localhost:8051
 - Tài liệu API FastAPI: http://localhost:8000/docs
 - Đăng nhập Dash demo: `admin / dashboard123` (đổi `DASH_PASSWORD` trước khi mở ra Internet)
 - Tài khoản admin demo: `admin@moc.com / admin@123`
 - Tài khoản product demo: `product` hoặc `product@moc.com` / `product123`
 - Tài khoản marketing demo: `marketing` hoặc `marketing@moc.com` / `marketing123`
-- Admin Streamlit (đang thay bản React, chạy song song): http://localhost:8502 — nhân viên đăng nhập bằng tên đăng nhập hoặc email; quản trị viên gán email ở trang Tài khoản
+- **Admin Streamlit (cổng quản trị chính):** http://localhost:8502 — nhân viên đăng nhập bằng tên đăng nhập hoặc email; quản trị viên gán email ở trang Tài khoản
 - Tài khoản người mua demo sau khi nạp dữ liệu: `demo.customer0000@example.test / DemoPass123!`
 
 Người mua đăng nhập ở `/shop/login` bằng email. Nhân viên dùng `admin@moc.com` tại cùng form hoặc cổng admin; cookie staff HttpOnly cho phép chuyển site không cần đăng nhập lại. Với Quick Tunnel preview, cửa hàng nằm tại `/shop`, admin tại `/login`, API qua `/api`; cả hai site dùng cùng origin để phiên đăng nhập hoạt động. Local admin là `http://localhost:8501/login`. Quick Tunnel URL tạm thời; production dùng HTTPS và thông tin bootstrap riêng, không dùng mật khẩu demo. Menu ẩn theo quyền và API kiểm tra permission phía máy chủ.
@@ -86,10 +86,10 @@ Catalog snapshot chỉ chứa metadata demo; gallery hiện được đồng b�
 - **FastAPI:** API tracking, authentication/RBAC, CRUD quản trị và tích hợp trang mua hàng.
 - **PostgreSQL:** nguồn dữ liệu giao dịch và analytics chính. TimescaleDB/ClickHouse không được bật vì đề cho phép tùy chọn, chưa cần tách kho phân tích ở quy mô demo.
 - **Dash + Plotly:** dashboard analytics riêng ở cổng `8051`, hiển thị KPI, chuỗi hoạt động, funnel, cohort retention và phân khúc. Đăng nhập HTTP Basic qua `DASH_USERNAME`/`DASH_PASSWORD`.
-- **React:** giao diện vận hành admin (đăng nhập, role/permission, catalog, orders), không thay dashboard Plotly.
+- **React:** admin cũ cho catalog và đơn hàng, chạy song song trong lúc chuyển sang Streamlit.
 - **Pydantic, SQLAlchemy, pandas, NumPy, scikit-learn:** validate request theo hợp đồng event có `schema_version`, truy vấn DB, tổng hợp dữ liệu và phân cụm KMeans.
 - **AI/RAG:** tìm sản phẩm dựa trên catalog PostgreSQL và embedding local; Ollama local tùy chọn viết câu trả lời trợ lý. AI Insight và Brief A/B dùng Google Gemini để viết câu chữ khi có `GEMINI_API_KEY`; mọi số liệu vẫn tính bằng SQL, và khi Gemini lỗi hoặc tắt thì dùng rule-based.
-- **Streamlit:** admin mới ở cổng `8502` (đang thay bản React, chạy song song).
+- **Streamlit:** cổng quản trị chính ở `8502`: dashboard phân tích, AI insight, brief A/B, tài khoản, vai trò và nhật ký.
 - **Jinja2:** render trang cửa hàng và tài khoản người mua từ FastAPI.
 - **Cloudinary:** lưu và phân phối gallery ảnh sản phẩm; local image metadata nằm trong PostgreSQL.
 
@@ -136,6 +136,18 @@ Lần đầu cần tải model vào volume Ollama; sau đó suy luận chạy tr
 
 Các event được chấp nhận gồm `page_view`, `view_category`, `view_product`, `search`, `sign_up`, `login`, `add_to_cart`, `remove_from_cart`, `begin_checkout`, `purchase`, `refund`, `assistant_message`. Mỗi event có `schema_version` (mặc định v1) và `received_at` do server ghi. Event xem/thêm/xóa sản phẩm, tìm kiếm và mua hàng phải có thuộc tính định danh tương ứng; hệ thống có tab **Chất lượng tracking** để rà purchase không khớp order và thuộc tính còn thiếu. Trang cửa hàng ghi event trực tiếp phía server. API `/track` và `/track/batch` yêu cầu `X-Write-Key`; không nhúng write key thật vào JavaScript chạy ở trình duyệt.
 
+## Tracking SDK
+
+`POST /track` (một event) và `POST /track/batch` (tối đa 500) yêu cầu header `X-Write-Key` bằng `WRITE_KEY`. Pydantic kiểm tra tên event, `ts` không ở tương lai, `product_id`/`query`/`order_id` bắt buộc theo loại event; purchase phải tham chiếu đơn hàng có thật. Sai hợp đồng trả về 422.
+
+Gửi một phiên mẫu bằng SDK Python rồi xem event trong PostgreSQL (script in sẵn câu lệnh SQL):
+
+```powershell
+cd sdk/python; $env:ANALYTICS_HOST="http://localhost:8000"; $env:ANALYTICS_WRITE_KEY="<WRITE_KEY trong .env>"; python demo_send.py
+```
+
+SDK JavaScript (`sdk/js/commerce-sdk.js`) nhận `host` và `writeKey` khi khởi tạo. Write key cho phép ghi event, nên chỉ dùng SDK JS trên server (Node) hoặc qua một endpoint trung gian; không nhúng write key vào mã chạy trên trình duyệt.
+
 ## Analytics
 
 - **Tổng quan:** khách hoạt động, phiên, event, đơn và doanh thu thanh toán thành công.
@@ -161,7 +173,7 @@ Trang Cảnh báo trong dashboard → **Kiểm tra ngay**. Xóa riêng dữ li�
 docker compose exec api python -m scripts.inject_drop --cleanup
 ```
 
-Cleanup chỉ xóa event/phiên mô phỏng đã gắn tag; bản ghi cảnh báo được giữ để làm lịch sử kiểm tra.
+Cleanup chỉ xóa event/phiên/identity mô phỏng đã gắn tag và các cảnh báo `[DEMO engagement_drop_demo]`; dữ liệu và cảnh báo khác được giữ nguyên. Luôn chạy cleanup sau khi demo để số liệu các trang khác không bị lệch.
 
 ## Phân quyền mặc định
 

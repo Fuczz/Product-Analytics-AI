@@ -59,12 +59,26 @@ def _caveats(items) -> None:
         st.warning("\n".join(f"- {item}" for item in items), icon=":material/data_alert:", title="Lưu ý dữ liệu")
 
 
+def _launch_status(brief: dict) -> None:
+    """Show whether the experiment may start, before the details (API field launch_status)."""
+    status = brief.get("launch_status")
+    if status == "blocked":
+        st.error(brief.get("data_quality_warning") or "Dữ liệu chưa đủ tin cậy để chạy thử nghiệm.",
+                 icon=":material/block:", title="Chưa nên chạy thử nghiệm")
+    elif status == "review_before_launch":
+        st.info(f"Kế hoạch tham khảo. Trước khi chạy cần thống nhất đơn vị phân bổ "
+                f"({brief.get('randomization_unit', 'visitor/customer')}) với đơn vị đo "
+                f"({brief.get('measurement_unit', 'session')}).",
+                icon=":material/fact_check:", title="Cần rà soát trước khi chạy")
+
+
 def _render_brief(result: dict) -> None:
     brief = result.get("ab_brief")
     if not brief:
         st.info("Chưa đủ dữ liệu hành vi để tạo brief.", icon=":material/info:")
         return
     st.subheader(brief.get("title", "Brief A/B"))
+    _launch_status(brief)
     left, right = st.columns(2)
     with left:
         st.markdown(f"**Vấn đề**  \n{brief.get('problem', '—')}")
@@ -87,7 +101,11 @@ def _render_brief(result: dict) -> None:
 
     st.markdown("**Cỡ mẫu và thời gian**")
     with st.container(horizontal=True):
-        st.metric("Baseline", _pct(brief["baseline"]), border=True)
+        baseline = brief["baseline"]
+        planning = brief.get("planning_baseline", baseline)
+        st.metric("Baseline", _pct(baseline, 2 if baseline < .01 else 1), border=True,
+                  help=(f"Cỡ mẫu tính với baseline {_pct(planning)} (giới hạn 1–98%)"
+                        if abs(planning - baseline) > 1e-9 else None))
         st.metric("MDE", f"+{_pct(brief['mde_relative'], 0)}", border=True,
                   help=f"{_vn(brief['mde_abs'] * 100)} điểm % tuyệt đối (sàn 2 điểm %)")
         st.metric("Mẫu mỗi nhóm", _int(brief["sample_per_group"]), border=True,

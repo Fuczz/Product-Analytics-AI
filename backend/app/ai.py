@@ -188,7 +188,11 @@ def _rule_based(ctx: dict, step: str | None, mde: float | None = None) -> dict:
     pairs = list(zip(funnel[:-1], funnel[1:]))
     selected = next(((a, b) for a, b in pairs if b["step"] == step), None)
     previous, current = selected or min(pairs, key=lambda pair: pair[1]["conv_from_prev"])
-    rate = min(max(float(current["conv_from_prev"]), .01), .98)
+    # ``observed`` is what the funnel measured and is what users see. ``rate`` is only the
+    # planning baseline for the sample-size formula, bounded so tiny/huge rates stay usable.
+    observed = min(max(float(current["conv_from_prev"]), 0.0), 1.0)
+    rate = min(max(observed, .01), .98)
+    shown = _pct(observed, 2 if observed < .01 else 1)
     lost = previous["sessions"] - current["sessions"]
     mde_rel, mde_abs = resolve_mde(rate, mde)
     sample = sample_size(rate, mde_abs)
@@ -208,10 +212,13 @@ def _rule_based(ctx: dict, step: str | None, mde: float | None = None) -> dict:
                      "hoặc thử trên nhóm trang có nhiều lượt truy cập hơn.")
     if any("đảo thứ tự" in caveat for caveat in caveats):
         risks.append("Dữ liệu có phiên bị đảo thứ tự thời gian; kiểm tra tracking trước khi đọc kết quả.")
-    target_rate = rate + mde_abs
+    if rate != observed:
+        risks.append(f"Tỷ lệ thực tế {shown} nằm ngoài khoảng 1–98%; cỡ mẫu được tính với baseline "
+                     f"{_pct(rate)} nên chỉ mang tính ước lượng.")
+    target_rate = observed + mde_abs
     brief = {
         "title": f"Tăng chuyển đổi '{previous['label']}' → '{current['label']}'",
-        "problem": f"Tỷ lệ chuyển tiếp hiện tại {_pct(rate)}; {lost} phiên không chuyển sang bước kế tiếp trong {days} ngày.",
+        "problem": f"Tỷ lệ chuyển tiếp hiện tại {shown}; {lost} phiên không chuyển sang bước kế tiếp trong {days} ngày.",
         "hypothesis": hypotheses[0],
         "variants": {"A (đối chứng)": "Giữ nguyên trải nghiệm hiện tại",
                      "B (thử nghiệm)": TREATMENT.get(current["step"], "Làm rõ lợi ích và lời kêu gọi hành động")},
@@ -219,15 +226,15 @@ def _rule_based(ctx: dict, step: str | None, mde: float | None = None) -> dict:
         "secondary_metrics": SECONDARY_METRICS.get(current["step"], []),
         "guardrail_metrics": GUARDRAILS.get(current["step"], ["Giá trị đơn trung bình (AOV)"]),
         "target_segment": target,
-        "baseline": rate, "mde_relative": mde_rel, "mde_abs": mde_abs, "target_rate": round(target_rate, 4),
+        "baseline": round(observed, 4), "planning_baseline": rate, "mde_relative": mde_rel, "mde_abs": mde_abs, "target_rate": round(target_rate, 4),
         "sample_per_group": sample, "total_sample": 2 * sample,
         "daily_sessions_at_step": daily, "days_needed": days_needed, "duration_days": planned_days,
         "assumptions": {"alpha": ALPHA, "power": POWER, "test": "Kiểm định hai phía cho hai tỷ lệ, chia 50/50",
-                        "formula": "n mỗi nhóm ≈ 16·p(1−p)/MDE²",
+                        "formula": "n mỗi nhóm ≈ 16·p(1−p)/MDE², p = planning_baseline (giới hạn 1–98%)",
                         "traffic": f"Trung bình {daily} phiên/ngày đến bước '{previous['label']}' trong {days} ngày qua",
                         "duration_rule": f"Làm tròn lên theo tuần trọn, tối thiểu {MIN_DURATION_DAYS} ngày"},
         "success_criteria": (f"Biến thể B tăng tỷ lệ {previous['label']} → {current['label']} thêm ít nhất "
-                             f"{_points(mde_abs)} điểm phần trăm (từ {_pct(rate)} lên ≥ {_pct(target_rate)}), "
+                             f"{_points(mde_abs)} điểm phần trăm (từ {shown} lên ≥ {_pct(target_rate)}), "
                              "có ý nghĩa thống kê ở α = 0,05 và không chỉ số bảo vệ nào xấu đi đáng kể."),
         "risks": risks,
         "owner_roles": ["product", "marketing"],
@@ -246,12 +253,12 @@ def _rule_based(ctx: dict, step: str | None, mde: float | None = None) -> dict:
     evidence = {"source": "PostgreSQL analytics.events", "lookback_days": days,
                 "from_step": previous["step"], "from_label": previous["label"], "from_sessions": int(previous["sessions"]),
                 "to_step": current["step"], "to_label": current["label"], "to_sessions": int(current["sessions"]),
-                "conversion_rate": rate, "sessions_lost": int(lost), "sample_basis": "session-based funnel"}
-    summary =(f"Điểm nghẽn là '{previous['label']}' → '{current['label']}' ({_pct(rate)} chuyển tiếp; "
+                "conversion_rate": round(observed, 4), "sessions_lost": int(lost), "sample_basis": "session-based funnel"}
+    summary =(f"Điểm nghẽn là '{previous['label']}' → '{current['label']}' ({shown} chuyển tiếp; "
                f"{lost} phiên không đi tiếp trong {days} ngày).")
     return {"summary": summary,
             "bottleneck": {"from": previous["label"], "to": current["label"], "step": current["step"],
-                           "conv": rate, "sessions_lost": lost},
+                           "conv": round(observed, 4), "sessions_lost": lost},
             "evidence": evidence,
             "hypotheses": hypotheses, "search_recommendation": search_recommendation,
             "data_caveats": caveats, "ab_brief": brief}
@@ -425,7 +432,7 @@ def brief_markdown(result: dict) -> str:
     a = brief.get("assumptions", {})
     lines += ["", "## Cỡ mẫu và thời gian",
               f"- Nhóm mục tiêu: {brief['target_segment']}",
-              f"- Baseline: {_pct(brief['baseline'])}; MDE: +{_pct(brief['mde_relative'], 0)} tương đối "
+              f"- Baseline: {_pct(brief['baseline'], 2 if brief['baseline'] < .01 else 1)}; MDE: +{_pct(brief['mde_relative'], 0)} tương đối "
               f"= {_points(brief['mde_abs'])} điểm % tuyệt đối",
               f"- Cỡ mẫu: {brief['sample_per_group']} phiên mỗi nhóm ({brief['total_sample']} tổng)",
               f"- Thời gian: {brief['duration_days']} ngày (lưu lượng cần {brief['days_needed']} ngày)",
