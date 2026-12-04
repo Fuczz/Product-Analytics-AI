@@ -33,6 +33,12 @@ Tạo bộ dữ liệu demo để xem funnel, cohort, RFM/KMeans và doanh thu:
 docker compose exec api python -m scripts.generate_events --events 100000 --days 60
 ```
 
+Các bước trong một phiên có timestamp tăng dần, nên funnel không bị đảo thứ tự. Nếu dữ liệu được sinh từ bản cũ (bước sau có thể sớm hơn bước trước), chạy `--reset`: lệnh này chỉ xoá phiên/event do script tạo (nhận diện bằng ID uuid5 riêng của script) rồi sinh lại. Dùng `--cleanup` nếu chỉ muốn xoá.
+
+```powershell
+docker compose exec api python -m scripts.generate_events --reset
+```
+
 Tạo 500 tài khoản người mua giả lập có phiên truy cập, xem/tìm/giỏ hàng và các mức mua hàng khác nhau để kiểm tra phân khúc:
 
 ```powershell
@@ -49,8 +55,9 @@ Mở các trang:
 - Tài liệu API FastAPI: http://localhost:8000/docs
 - Đăng nhập Dash demo: `admin / dashboard123` (đổi `DASH_PASSWORD` trước khi mở ra Internet)
 - Tài khoản admin demo: `admin@moc.com / admin@123`
-- Tài khoản product demo: `product / product123`
-- Tài khoản marketing demo: `marketing / marketing123`
+- Tài khoản product demo: `product` hoặc `product@moc.com` / `product123`
+- Tài khoản marketing demo: `marketing` hoặc `marketing@moc.com` / `marketing123`
+- Admin Streamlit (đang thay bản React, chạy song song): http://localhost:8502 — nhân viên đăng nhập bằng tên đăng nhập hoặc email; quản trị viên gán email ở trang Tài khoản
 - Tài khoản người mua demo sau khi nạp dữ liệu: `demo.customer0000@example.test / DemoPass123!`
 
 Người mua đăng nhập ở `/shop/login` bằng email. Nhân viên dùng `admin@moc.com` tại cùng form hoặc cổng admin; cookie staff HttpOnly cho phép chuyển site không cần đăng nhập lại. Với Quick Tunnel preview, cửa hàng nằm tại `/shop`, admin tại `/login`, API qua `/api`; cả hai site dùng cùng origin để phiên đăng nhập hoạt động. Local admin là `http://localhost:8501/login`. Quick Tunnel URL tạm thời; production dùng HTTPS và thông tin bootstrap riêng, không dùng mật khẩu demo. Menu ẩn theo quyền và API kiểm tra permission phía máy chủ.
@@ -81,9 +88,32 @@ Catalog snapshot chỉ chứa metadata demo; gallery hiện được đồng b�
 - **Dash + Plotly:** dashboard analytics riêng ở cổng `8051`, hiển thị KPI, chuỗi hoạt động, funnel, cohort retention và phân khúc. Đăng nhập HTTP Basic qua `DASH_USERNAME`/`DASH_PASSWORD`.
 - **React:** giao diện vận hành admin (đăng nhập, role/permission, catalog, orders), không thay dashboard Plotly.
 - **Pydantic, SQLAlchemy, pandas, NumPy, scikit-learn:** validate request theo hợp đồng event có `schema_version`, truy vấn DB, tổng hợp dữ liệu và phân cụm KMeans.
-- **AI/RAG:** tìm sản phẩm dựa trên catalog PostgreSQL và embedding local; Ollama tùy chọn sinh câu trả lời, insight và brief từ dữ liệu đã truy xuất. Không gọi API AI bên ngoài; nếu Ollama chưa chạy, phần phân tích vẫn có rule-based fallback.
+- **AI/RAG:** tìm sản phẩm dựa trên catalog PostgreSQL và embedding local; Ollama local tùy chọn viết câu trả lời trợ lý. AI Insight và Brief A/B dùng Google Gemini để viết câu chữ khi có `GEMINI_API_KEY`; mọi số liệu vẫn tính bằng SQL, và khi Gemini lỗi hoặc tắt thì dùng rule-based.
+- **Streamlit:** admin mới ở cổng `8502` (đang thay bản React, chạy song song).
 - **Jinja2:** render trang cửa hàng và tài khoản người mua từ FastAPI.
 - **Cloudinary:** lưu và phân phối gallery ảnh sản phẩm; local image metadata nằm trong PostgreSQL.
+
+### AI Insight và Brief A/B bằng Gemini
+
+Đặt trong `.env` (không commit file này):
+
+```
+LLM_PROVIDER=gemini
+GEMINI_API_KEY=<key từ Google AI Studio>
+GEMINI_MODEL=gemini-3.5-flash-lite
+```
+
+Rồi `docker compose up -d api`. Kiểm tra offline (không gọi mạng) và một lệnh gọi Gemini thật:
+
+```powershell
+docker compose exec api python -m scripts.check_ai_rag
+```
+
+```powershell
+docker compose exec api python -m scripts.test_llm
+```
+
+Gemini chỉ nhận số liệu tổng hợp (không email, tên, số điện thoại hay từ khoá tìm kiếm thô) và chỉ viết câu chữ. Điểm nghẽn, tỷ lệ, cỡ mẫu và thời gian luôn lấy từ SQL. Số nào trong câu chữ không khớp dữ liệu thì câu đó bị bỏ. Kết quả được cache 10 phút. `LLM_PROVIDER=none` hoặc key sai vẫn trả về bản rule-based. Cách tính chi tiết: [docs/INSIGHT_AB_BRIEF.md](docs/INSIGHT_AB_BRIEF.md).
 
 ### Bật sinh ngôn ngữ bằng RAG nội bộ (tuỳ chọn)
 
@@ -117,7 +147,7 @@ Các event được chấp nhận gồm `page_view`, `view_category`, `view_prod
 - **Phân khúc sở thích:** vector hành vi mua sắm được giảm trọng số theo thời gian, kết hợp RFM và sở thích danh mục; cần lưu ý độ tương đồng với RFM và chất lượng dữ liệu demo.
 - **Hành trình:** các event liên tiếp trong cùng phiên.
 - **Cảnh báo:** so sánh ngày UTC đã hoàn tất gần nhất với 14 ngày lịch trước cho khách hoạt động, xem sản phẩm, thêm giỏ và đặt hàng; mặc định cần z-score ≤ -2 và mức giảm ≥ 30%.
-- **AI/brief A/B:** truy xuất aggregate funnel, retention, search, segment và alert trực tiếp từ PostgreSQL; Ollama local diễn đạt insight/brief từ ngữ cảnh đó. Không cần khóa API AI bên ngoài; rule-based fallback dùng được khi Ollama tắt.
+- **AI/brief A/B:** truy xuất aggregate funnel, thiết bị, retention, search, segment và alert từ PostgreSQL, mặc định loại phiên giả lập `demo_simulated`. Gemini (hoặc Ollama local) diễn đạt insight/brief; rule-based dùng khi không có LLM. `GET /ai/insights` và `POST /ai/ab-brief` nhận `days`, `step`, `mde` (MDE tương đối, mặc định 0.10). Xem [docs/INSIGHT_AB_BRIEF.md](docs/INSIGHT_AB_BRIEF.md).
 
 Mô phỏng cảnh báo engagement mà không xóa event thật:
 

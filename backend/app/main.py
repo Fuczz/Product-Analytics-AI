@@ -3,14 +3,16 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import logging
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Literal
 from uuid import UUID, uuid4
 
 import jwt
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -46,6 +48,8 @@ if PRODUCTION:
 DEMO_USERS = ([ (os.getenv("BOOTSTRAP_ADMIN_USERNAME", "admin"), os.getenv("BOOTSTRAP_ADMIN_PASSWORD", ""), "admin") ]
               if PRODUCTION else [("admin@moc.com", "admin@123", "admin"), ("product", "product123", "product"),
                                  ("marketing", "marketing123", "marketing")])
+DEMO_EMAIL_DOMAIN = os.getenv("DEMO_STAFF_EMAIL_DOMAIN", "@moc.com")
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 DEFAULT_ROLE_PERMISSIONS = {
     "admin": ["overview:view", "funnel:view", "funnel:export", "retention:view", "segments:view", "journey:view",
               "alerts:view", "alerts:run", "ai:generate", "ab_brief:generate", "tracking:view", "tracking:manage",
@@ -153,6 +157,12 @@ def seed_users():
         for u, p, r in DEMO_USERS:
             c.execute(text("INSERT INTO app_users(username,password_hash,role,active) VALUES (:u,:h,:r,TRUE) ON CONFLICT(username) DO NOTHING"),
                       {"u": u, "h": hash_pw(p), "r": r})
+        if not PRODUCTION:
+            # Demo staff can also sign in by email; never overwrite an email set by an admin.
+            for u, _, _ in DEMO_USERS:
+                c.execute(text("""UPDATE app_users SET email=:e WHERE username=:u AND email IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM app_users WHERE lower(email)=lower(:e))"""),
+                          {"u": u, "e": u if "@" in u else f"{u}{DEMO_EMAIL_DOMAIN}"})
         if PRODUCTION:
             # Apply the bootstrap credential once. Runtime restarts must not reset
             # a password changed later through the staff account workflow.
@@ -220,12 +230,13 @@ def require(*roles: str):
         if p is None:
             raise HTTPException(401, "Token không hợp lệ hoặc đã hết hạn")
         with engine.connect() as conn:
-            row = conn.execute(text("SELECT role,active FROM app_users WHERE username=:u"), {"u": p.get("sub")}).first()
+            row = conn.execute(text("SELECT role,active,email FROM app_users WHERE username=:u"), {"u": p.get("sub")}).first()
         if not row:
             raise HTTPException(401, "Tài khoản không còn tồn tại")
         if not row[1]:
             raise HTTPException(401, "Tài khoản đã bị khóa")
         p["role"] = row[0]
+        p["email"] = row[2]
         if roles and not set(roles).issuperset(ALL) and p["role"] not in roles:
             raise HTTPException(403, f"Vai trò '{p['role']}' không có quyền truy cập")
         with engine.connect() as conn:
@@ -262,6 +273,31 @@ class AdminUserCreate(BaseModel):
     username: str
     password: str
     role: str
+    email: str | None = None
+
+
+def normalize_email(value: str | None) -> str | None:
+    """Return a trimmed, lower-cased email or None for blank; reject malformed input."""
+    value = (value or "").strip().lower()
+    if not value:
+        return None
+    if len(value) > 254 or not EMAIL_RE.match(value):
+        raise HTTPException(422, "Email không hợp lệ")
+    return value
+
+
+def ensure_identity_free(c, *, email: str | None = None, username: str | None = None,
+                         exclude_username: str | None = None) -> None:
+    """Usernames and emails share one sign-in field, so neither may collide with the other."""
+    if email:
+        clash = c.execute(text("""SELECT 1 FROM app_users WHERE (lower(email)=:e OR lower(username)=:e)
+            AND username IS DISTINCT FROM :x"""), {"e": email, "x": exclude_username}).first()
+        if clash:
+            raise HTTPException(409, "Email đã được dùng cho tài khoản khác")
+    if username:
+        clash = c.execute(text("SELECT 1 FROM app_users WHERE lower(email)=lower(:u)"), {"u": username}).first()
+        if clash:
+            raise HTTPException(409, "Tên tài khoản trùng với email của tài khoản khác")
 
 
 class AdminRoleCreate(BaseModel):
@@ -281,38 +317,43 @@ class SegmentCampaignExposure(BaseModel):
 
 @app.post("/auth/login")
 def login(b: Login, request: Request, response: Response):
+    # The ``username`` field accepts either the username or the account email.
+    identifier = b.username.strip()
     client_ip = (request.headers.get("x-forwarded-for") or
                  (request.client.host if request.client else "unknown")).split(",", 1)[0].strip()
     with engine.connect() as c:
         attempts = c.execute(text("""SELECT count(*) FILTER (WHERE actor=:u),
             count(*) FILTER (WHERE ip=:ip) FROM audit_logs WHERE action='login' AND target='auth'
             AND result='failure' AND created_at>=now()-interval '15 minutes'"""),
-            {"u":b.username,"ip":client_ip}).one()
+            {"u":identifier,"ip":client_ip}).one()
         if attempts[0] >= 5 or attempts[1] >= 20:
             raise HTTPException(429, "Quá nhiều lần đăng nhập thất bại. Vui lòng thử lại sau 15 phút.",
                                 headers={"Retry-After":"900"})
-        row = c.execute(text("SELECT role,password_hash FROM app_users WHERE username=:u AND active=TRUE"),
-                        {"u": b.username}).first()
-    if not row or not verify_pw(b.password,row[1]):
-        audit(b.username, "login", "auth", "failure", client_ip)
+        row = c.execute(text("""SELECT username,role,password_hash FROM app_users
+            WHERE active=TRUE AND (username=:u OR (email IS NOT NULL AND lower(email)=lower(:u)))
+            ORDER BY (username=:u) DESC LIMIT 1"""), {"u": identifier}).first()
+    if not row or not verify_pw(b.password,row[2]):
+        audit(identifier, "login", "auth", "failure", client_ip)
         raise HTTPException(401, "Sai tài khoản hoặc mật khẩu")
-    if not row[1].startswith("pbkdf2_sha256$"):
+    username = row[0]
+    if not row[2].startswith("pbkdf2_sha256$"):
         with engine.begin() as c:
             c.execute(text("UPDATE app_users SET password_hash=:h WHERE username=:u"),
-                      {"u":b.username,"h":hash_pw(b.password)})
-    audit(b.username, "login", "auth", "success", client_ip)
+                      {"u":username,"h":hash_pw(b.password)})
+    audit(username, "login", "auth", "success", client_ip)
     exp = datetime.now(timezone.utc) + timedelta(hours=8)
-    token = jwt.encode({"sub": b.username, "role": row[0], "scope": "staff", "exp": exp}, SECRET, algorithm="HS256")
+    token = jwt.encode({"sub": username, "role": row[1], "scope": "staff", "exp": exp}, SECRET, algorithm="HS256")
     response.set_cookie("analytics_staff_session", token, max_age=8 * 60 * 60, httponly=True,
                         secure=(os.getenv("COOKIE_SECURE", "false").lower() == "true" or
                                 request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower() == "https"),
                         samesite="lax", path="/")
-    return {"token": token, "role": row[0]}
+    return {"token": token, "role": row[1]}
 
 
 @app.get("/auth/me")
 def auth_me(user=Depends(require(*ALL))):
-    return {"username": user["sub"], "role": user["role"], "permissions": user["permissions"], "scope": {"type": "all"}}
+    return {"username": user["sub"], "email": user.get("email"), "role": user["role"],
+            "permissions": user["permissions"], "scope": {"type": "all"}}
 
 
 @app.post("/auth/logout")
@@ -336,8 +377,8 @@ def auth_refresh(request: Request, response: Response, user=Depends(require(*ALL
 @app.get("/admin/users", dependencies=[Depends(authorize("users:manage"))])
 def admin_users():
     with engine.connect() as c:
-        rows = c.execute(text("SELECT username, role, active FROM app_users ORDER BY username")).all()
-    return [{"username": r[0], "role": r[1], "active": r[2]} for r in rows]
+        rows = c.execute(text("SELECT username, role, active, email FROM app_users ORDER BY username")).all()
+    return [{"username": r[0], "role": r[1], "active": r[2], "email": r[3]} for r in rows]
 
 
 @app.post("/admin/users", dependencies=[Depends(authorize("users:manage"))])
@@ -346,35 +387,51 @@ def admin_create_user(b: AdminUserCreate, user=Depends(authorize("users:manage")
         raise HTTPException(422, "Tên tài khoản phải có 3-64 ký tự")
     if len(b.password) < 8:
         raise HTTPException(422, "Mật khẩu phải có ít nhất 8 ký tự")
+    email = normalize_email(b.email)
+    username = b.username.strip()
     with engine.begin() as c:
         role_exists = c.execute(text("SELECT 1 FROM app_roles WHERE name=:r"), {"r": b.role}).first()
         if not role_exists:
             raise HTTPException(422, "Vai trò không tồn tại")
-        exists = c.execute(text("SELECT 1 FROM app_users WHERE username=:u"), {"u": b.username}).first()
+        exists = c.execute(text("SELECT 1 FROM app_users WHERE username=:u"), {"u": username}).first()
         if exists:
             raise HTTPException(409, "Tên tài khoản đã tồn tại")
-        c.execute(text("INSERT INTO app_users(username,password_hash,role) VALUES (:u,:h,:r)"),
-                  {"u": b.username.strip(), "h": hash_pw(b.password), "r": b.role})
-    audit(user["sub"], "user_create", b.username)
-    return {"username": b.username.strip(), "role": b.role}
+        ensure_identity_free(c, email=email, username=username)
+        c.execute(text("INSERT INTO app_users(username,password_hash,role,email) VALUES (:u,:h,:r,:e)"),
+                  {"u": username, "h": hash_pw(b.password), "r": b.role, "e": email})
+    audit(user["sub"], "user_create", username)
+    return {"username": username, "role": b.role, "email": email}
 
 
 @app.patch("/admin/users/{username}", dependencies=[Depends(authorize("users:manage"))])
-def admin_update_user(username: str, role: str, user=Depends(authorize("users:manage"))):
+def admin_update_user(username: str, role: str | None = None, email: str | None = None,
+                      user=Depends(authorize("users:manage"))):
+    """Change a staff account's role and/or email (``email=`` empty clears it)."""
+    if role is None and email is None:
+        raise HTTPException(422, "Cần truyền role hoặc email")
+    new_email = normalize_email(email) if email is not None else None
     with engine.begin() as c:
-        role_exists = c.execute(text("SELECT 1 FROM app_roles WHERE name=:r"), {"r": role}).first()
-        if not role_exists:
-            raise HTTPException(422, "Vai trò không tồn tại")
-        current = c.execute(text("SELECT role FROM app_users WHERE username=:u"), {"u": username}).first()
+        current = c.execute(text("SELECT role,email FROM app_users WHERE username=:u"), {"u": username}).first()
         if not current:
             raise HTTPException(404, "Không tìm thấy tài khoản")
-        if current[0] == "admin" and role != "admin":
-            admins = c.execute(text("SELECT count(*) FROM app_users WHERE role='admin'")).scalar_one()
-            if admins <= 1:
-                raise HTTPException(409, "Không thể hạ quyền admin cuối cùng của hệ thống")
-        c.execute(text("UPDATE app_users SET role=:r WHERE username=:u"), {"r": role, "u": username})
-    audit(user["sub"], "user_role_update", username + ":" + role)
-    return {"username": username, "role": role}
+        if role is not None:
+            role_exists = c.execute(text("SELECT 1 FROM app_roles WHERE name=:r"), {"r": role}).first()
+            if not role_exists:
+                raise HTTPException(422, "Vai trò không tồn tại")
+            if current[0] == "admin" and role != "admin":
+                admins = c.execute(text("SELECT count(*) FROM app_users WHERE role='admin'")).scalar_one()
+                if admins <= 1:
+                    raise HTTPException(409, "Không thể hạ quyền admin cuối cùng của hệ thống")
+            c.execute(text("UPDATE app_users SET role=:r WHERE username=:u"), {"r": role, "u": username})
+        if email is not None:
+            ensure_identity_free(c, email=new_email, exclude_username=username)
+            c.execute(text("UPDATE app_users SET email=:e WHERE username=:u"), {"e": new_email, "u": username})
+    if role is not None:
+        audit(user["sub"], "user_role_update", username + ":" + role)
+    if email is not None:
+        audit(user["sub"], "user_email_update", username)
+    return {"username": username, "role": role or current[0],
+            "email": new_email if email is not None else current[1]}
 
 
 @app.delete("/admin/users/{username}", dependencies=[Depends(authorize("users:manage"))])
@@ -692,8 +749,8 @@ def analytics_data_quality():
 
 
 @app.get("/analytics/journey", dependencies=[Depends(authorize("journey:view"))])
-def journey(top: int = 25):
-    return an.journey(top)
+def journey(top: int = 25, mode: Literal["pairs", "steps"] = "pairs", depth: int = 5):
+    return an.journey(top, mode=mode, depth=depth)
 
 
 @app.get("/alerts", dependencies=[Depends(authorize("alerts:view"))])
@@ -714,18 +771,33 @@ def alerts_check(user=Depends(authorize("alerts:run"))):
 
 
 # ---------------- Task 5: AI ----------------
+AiStep = Literal["view_product", "add_to_cart", "begin_checkout", "purchase"]
+
+
+def _ai_audit_target(days: int, step: str | None, mde: float, r: dict) -> str:
+    # Records which backend produced the text; never the prompt or any key.
+    return (f"days={days} step={step or 'auto'} mde={mde:g} backend={r['source']}"
+            f" model={r.get('model') or '-'}{' cached' if r.get('cached') else ''}")
+
+
 @app.get("/ai/insights", dependencies=[Depends(authorize("ai:generate"))])
-def ai_insights(days: int = 30, user=Depends(authorize("ai:generate"))):
-    audit(user["sub"], "ai_insight", f"{days} days")
-    return ai.generate(days)
+def ai_insights(days: int = Query(30, ge=1, le=365), step: AiStep | None = None,
+                mde: float = Query(ai.DEFAULT_MDE, ge=0.01, le=1.0, description="MDE tương đối, 0.10 = +10%"),
+                user=Depends(authorize("ai:generate"))):
+    r = ai.generate(days, step, mde)
+    audit(user["sub"], "ai_insight", _ai_audit_target(days, step, mde, r))
+    return r
 
 
 @app.post("/ai/ab-brief", dependencies=[Depends(authorize("ab_brief:generate"))])
-def ai_brief(days: int = 30, step: str | None = None, user=Depends(authorize("ab_brief:generate"))):
-    r = ai.generate(days, step)
-    audit(user["sub"], "ab_brief_generate", step or "auto")
-    return {"source": r["source"], "bottleneck": r["bottleneck"],
-            "evidence":r.get("evidence"), "ab_brief": r["ab_brief"]}
+def ai_brief(days: int = Query(30, ge=1, le=365), step: AiStep | None = None,
+             mde: float = Query(ai.DEFAULT_MDE, ge=0.01, le=1.0, description="MDE tương đối, 0.10 = +10%"),
+             user=Depends(authorize("ab_brief:generate"))):
+    r = ai.generate(days, step, mde)
+    audit(user["sub"], "ab_brief_generate", _ai_audit_target(days, step, mde, r))
+    return {"source": r["source"], "model": r.get("model"), "cached": r.get("cached", False),
+            "bottleneck": r["bottleneck"], "evidence": r.get("evidence"), "ab_brief": r["ab_brief"],
+            "data_caveats": r.get("data_caveats", []), "markdown": ai.brief_markdown(r)}
 
 
 from .store import router as store_router

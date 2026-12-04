@@ -4,7 +4,7 @@ export type Me = { username: string; role: string; permissions: string[]; scope:
 export type Overview = { totals: { events: number; active_users: number; sessions: number; orders:number; revenue:number }; daily: { day: string; dau: number; events: number; product_views:number; add_to_cart:number; purchases:number }[] };
 export type FunnelStep = { step: string; label: string; sessions:number; users: number; conv_from_prev: number; conv_from_start: number; conv_ci95_from_prev:[number,number]|null; conv_ci95_from_start:[number,number]|null; sample_reliability:'low'|'descriptive'; median_minutes_from_prev:number|null };
 export type Retention = { cohorts: string[]; weeks: number[]; matrix: (number | null)[][]; sizes: number[] };
-export type Segment = { segment: string; customers:number; users: number; pct: number; avg_recency_days: number; avg_orders:number; avg_revenue:number; avg_sessions: number; avg_learning_actions: number };
+export type Segment = { segment: string; customers:number; users: number; pct: number; avg_recency_days: number; avg_orders:number; avg_revenue:number };
 export type Alert = { created_at: string; metric: string; day: string; value: number; baseline: number; zscore: number; message: string };
 export type AppRole = { name: string; permissions: string[]; system: boolean };
 export type AuditLog = { created_at: string; actor: string; action: string; target: string; result: string; ip: string };
@@ -38,8 +38,8 @@ export const api = {
   searchAnalytics: (days=30) => request<any>(`/analytics/search?days=${days}`),
   journey: () => request<{ source: string; target: string; count: number }[]>('/analytics/journey'),
   alerts: () => request<Alert[]>('/alerts'),
-  insight: (days: number) => request<any>(`/ai/insights?days=${days}`),
-  brief: (days: number, step?: string) => request<any>(`/ai/ab-brief?days=${days}${step ? `&step=${step}` : ''}`, { method: 'POST' }),
+  insight: (days: number, step?: string, mde = 0.1) => request<any>(`/ai/insights?days=${days}&mde=${mde}${step ? `&step=${step}` : ''}`),
+  brief: (days: number, step?: string, mde = 0.1) => request<any>(`/ai/ab-brief?days=${days}&mde=${mde}${step ? `&step=${step}` : ''}`, { method: 'POST' }),
   users: () => request<{ username: string; role: string }[]>('/admin/users'),
   createUser: (body: { username: string; password: string; role: string }) => request('/admin/users', { method: 'POST', body: JSON.stringify(body) }),
   updateUser: (username: string, role: string) => request(`/admin/users/${encodeURIComponent(username)}?role=${encodeURIComponent(role)}`, { method: 'PATCH' }),

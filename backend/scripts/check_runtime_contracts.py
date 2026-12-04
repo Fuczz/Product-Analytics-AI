@@ -60,43 +60,23 @@ def main() -> None:
             assert response.status_code == rules[key], (
                 f"{role} {key}: expected {rules[key]}, got {response.status_code}")
 
-    old_context, old_post = ai.context, ai.httpx.post
-    old_provider, old_key = ai.os.environ.get("AI_INSIGHT_PROVIDER"), ai.os.environ.get("GEMINI_API_KEY")
-    captured: list[dict] = []
-    try:
-        fixture_context = {"days": 7, "funnel": [
-            {"step":"view_product", "label":"Xem sản phẩm", "sessions":1000,"conv_from_prev":1.0},
-            {"step":"add_to_cart", "label":"Thêm giỏ", "sessions":100,"conv_from_prev":.1}],
-            "search":{}, "tracking_quality":{"purchase_link_rate":.29}, "segments":[]}
-        ai.context = lambda _days: fixture_context
-        base = ai._rule_based(fixture_context, None)
-        class GeminiResponse:
-            def raise_for_status(self) -> None: return None
-            @staticmethod
-            def json() -> dict: return {"output_text": __import__("json").dumps(base, ensure_ascii=False)}
-        def fake_gemini_post(url: str, **kwargs):
-            captured.append({"url":url,"headers":kwargs["headers"],"json":kwargs["json"]})
-            return GeminiResponse()
-        ai.httpx.post = fake_gemini_post
-        ai.os.environ["AI_INSIGHT_PROVIDER"] = "gemini"
-        ai.os.environ["GEMINI_API_KEY"] = "test-key-not-a-real-secret"
-        result = ai.generate(days=7)
-        assert result["source"] == "gemini_rag"
-        assert captured[0]["json"]["store"] is False
-        assert captured[0]["headers"]["x-goog-api-key"] == "test-key-not-a-real-secret"
-        assert result["ab_brief"]["confidence_level"] == .95 and result["ab_brief"]["statistical_power"] == .8
-        assert result["ab_brief"]["duration_days"] >= 14
-    finally:
-        ai.context, ai.httpx.post = old_context, old_post
-        if old_provider is None: ai.os.environ.pop("AI_INSIGHT_PROVIDER", None)
-        else: ai.os.environ["AI_INSIGHT_PROVIDER"] = old_provider
-        if old_key is None: ai.os.environ.pop("GEMINI_API_KEY", None)
-        else: ai.os.environ["GEMINI_API_KEY"] = old_key
+    # Insight/brief contract: SQL numbers, evidence and the purchase launch gate.
+    # (LLM transport and numeric checks are covered by scripts/check_ai_rag.py.)
+    fixture_context = {"days": 7, "funnel": [
+        {"step":"begin_checkout", "label":"Bắt đầu thanh toán", "sessions":1000,"conv_from_prev":1.0},
+        {"step":"purchase", "label":"Đặt hàng", "sessions":300,"conv_from_prev":.3}],
+        "search":{}, "tracking_quality":{"purchase_link_rate":.29}, "segments":[]}
+    base = ai._rule_based(fixture_context, None)
+    assert base["evidence"]["from_sessions"] == 1000 and base["evidence"]["to_sessions"] == 300
+    assert base["ab_brief"]["launch_status"] == "blocked" and base["ab_brief"]["data_quality_warning"]
+    assert base["ab_brief"]["duration_days"] >= 14
+    healthy = dict(fixture_context, tracking_quality={"purchase_link_rate": .99})
+    assert ai._rule_based(healthy, None)["ab_brief"]["launch_status"] == "review_before_launch"
     print("PASS: search events require non-empty query; purchases require order_id")
     print("PASS: unknown purchase order rejected with no event write")
     print("PASS: product-search parser does not infer pink from 'không'")
     print("PASS: admin/product/marketing access matrix matches configured permissions")
-    print("PASS: Gemini opt-in provider contract and realistic A/B brief fields")
+    print("PASS: A/B brief evidence and purchase launch gate")
     print(f"INFO: event count unchanged by rejected purchase ({before})")
 
 

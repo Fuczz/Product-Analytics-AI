@@ -1,0 +1,78 @@
+[server]
+headless = true
+port = 8502
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "viewer"
+
+# Mộc Analytics brand: indigo primary (same as the React admin), Be Vietnam Pro
+# for good Vietnamese diacritics, navy sidebar. Users can toggle light/dark.
+[theme]
+font = "'Be Vietnam Pro':https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap"
+headingFont = "'Be Vietnam Pro':https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap"
+baseFontSize = 14
+headingFontSizes = ["30px", "22px", "17px", "15px", "14px", "13px"]
+headingFontWeights = [700, 650, 600, 600, 600, 600]
+metricValueFontSize = "26px"
+metricValueFontWeight = 700
+baseRadius = "10px"
+buttonRadius = "8px"
+showWidgetBorder = true
+showSidebarBorder = false
+linkUnderline = false
+
+[theme.light]
+primaryColor = "#4d6be4"
+backgroundColor = "#f5f7fb"
+secondaryBackgroundColor = "#ffffff"
+textColor = "#1d2840"
+grayColor = "#6b7690"
+borderColor = "#e3e8f2"
+linkColor = "#3a56cc"
+blueColor = "#4d6be4"
+greenColor = "#20a989"
+orangeColor = "#e7a344"
+redColor = "#dc626b"
+violetColor = "#8b6fe0"
+chartCategoricalColors = ["#4d6be4", "#20a989", "#e7a344", "#dc626b", "#8b6fe0", "#3fb6d6", "#9aa6bf"]
+dataframeHeaderBackgroundColor = "#f0f3fa"
+dataframeBorderColor = "#e3e8f2"
+
+[theme.dark]
+primaryColor = "#7088f0"
+backgroundColor = "#0e1526"
+secondaryBackgroundColor = "#162036"
+textColor = "#e6ebf5"
+grayColor = "#94a0b8"
+borderColor = "#25314b"
+linkColor = "#9db0ff"
+blueColor = "#7088f0"
+greenColor = "#3cc4a2"
+orangeColor = "#f0b562"
+redColor = "#ee7d86"
+violetColor = "#a58df0"
+chartCategoricalColors = ["#7088f0", "#3cc4a2", "#f0b562", "#ee7d86", "#a58df0", "#5ccbe8", "#a7b2c8"]
+dataframeHeaderBackgroundColor = "#1b2640"
+dataframeHeaderTextColor = "#e6ebf5"
+dataframeBorderColor = "#25314b"
+
+[theme.light.sidebar]
+backgroundColor = "#14203a"
+secondaryBackgroundColor = "#1d2b4a"
+textColor = "#dfe6f5"
+grayColor = "#8d9ab5"
+borderColor = "#2a3a5e"
+primaryColor = "#8da2ff"
+linkColor = "#b7c4ff"
+
+[theme.dark.sidebar]
+backgroundColor = "#0a1020"
+secondaryBackgroundColor = "#152036"
+textColor = "#dfe6f5"
+grayColor = "#8d9ab5"
+borderColor = "#22304d"
+primaryColor = "#8da2ff"
+linkColor = "#b7c4ff"
