@@ -42,8 +42,10 @@ def render(current: st.Page, pages: dict[str, st.Page], items: dict[str, MenuIte
         st.switch_page(pages[target])
 
     user = auth.current_user() or {}
-    with st.container(horizontal=True, vertical_alignment="center", gap="small", wrap=False, key="topbar"):
-        st.markdown(f":gray[Mộc Analytics] &nbsp;/&nbsp; **{current.title}**")
+    # wrap=True: on narrow screens (phones) controls move to the next line instead of
+    # squeezing the breadcrumb into a one-character-wide column.
+    with st.container(horizontal=True, vertical_alignment="center", gap="small", wrap=True, key="topbar"):
+        st.markdown(f":gray[Mộc Analytics] &nbsp;/&nbsp; **{current.title}**", width="content")
         st.space("stretch")
 
         st.link_button("Site bán hàng", f"{api.PUBLIC_API_URL}/shop", icon=":material/storefront:")
